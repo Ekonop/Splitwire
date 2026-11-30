@@ -5,6 +5,9 @@
 <p align="center"><b>Cloudflare WARP that connects on networks that block it.</b><br>
 For macOS, Windows and Android.</p>
 
+<p align="center"><a href="https://arpanz.github.io/Splitwire/"><b>Website and live demo</b></a> ·
+<a href="https://github.com/arpanz/Splitwire/releases/latest"><b>Download</b></a></p>
+
 Many campus, office and some ISP networks block Cloudflare WARP: the WARP app sits at
 *Connecting…* forever. Splitwire gets it connected. It finds a WARP address and port the network
 doesn't block, connects through it, and checks every 90 seconds that your test sites actually
@@ -124,13 +127,13 @@ Yes, if **the WARP app gets stuck at *Connecting…*** on your network, or sites
 want them open. To see what kind of block you have, run this on the network that blocks things:
 
 ```sh
-curl -v https://store.steampowered.com -o /dev/null 2>&1 | grep -E 'Connected|reset|SSL'
+curl -v https://store.steampowered.com -o /dev/null 2>&1 | grep -Ei 'connected|reset|ssl|timed? ?out|failed to connect'
 ```
 
 | What you see | Meaning | What helps |
 |---|---|---|
 | `Connected to …` then `Connection reset by peer` right after the TLS hello | Blocked by site name (SNI) | WARP, or the bypass (macOS, Windows) |
-| The connection never opens (`timed out`, `Couldn't connect`) | Blocked by IP address | WARP only |
+| `Failed to connect` or `Timeout was reached`, and no `Connected to …` line | Blocked by IP address | WARP only |
 | The page loads | Not blocked | Not needed |
 
 To confirm it's the name and not the server, send a harmless name to the same IP. If this answers
