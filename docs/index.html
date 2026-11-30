@@ -1,0 +1,416 @@
+<!doctype html>
+<html lang="en" class="no-js">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Splitwire: Cloudflare WARP that connects where it's blocked</title>
+<meta name="description" content="Splitwire gets Cloudflare WARP connected on campus, office and ISP networks that block it. For macOS, Windows and Android. No servers, no accounts, no telemetry.">
+<meta name="theme-color" content="#050505">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Splitwire">
+<meta property="og:description" content="Cloudflare WARP that connects on networks that block it. macOS, Windows and Android.">
+<meta property="og:image" content="https://arpanz.github.io/Splitwire/icon.png">
+<meta name="twitter:card" content="summary">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="canonical" href="https://arpanz.github.io/Splitwire/">
+<meta property="og:url" content="https://arpanz.github.io/Splitwire/">
+<link rel="preload" href="assets/fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/geist-mono.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body id="top">
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="nav">
+  <div class="nav-in wrap">
+    <a class="brand" href="#top" aria-label="Splitwire home">
+      <span class="brand-tile"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12,2 L4,5 V11 C4,16.05 7.41,20.76 12,22 C16.59,20.76 20,16.05 20,11 V5 Z" fill="currentColor"/><path d="M8.2,8.8 L12,12.6 L15.8,8.8 M12,12.6 V17.4" fill="none" stroke="var(--bg)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+      <span>Splitwire</span>
+    </a>
+    <nav class="nav-links" aria-label="Sections">
+      <a class="roll" href="#demo">Demo</a>
+      <a class="roll" href="#how">How it works</a>
+      <a class="roll" href="#features">Features</a>
+      <a class="roll" href="#download">Install</a>
+      <a class="roll" href="https://github.com/arpanz/Splitwire">GitHub</a>
+    </nav>
+    <a class="btn btn-sm btn-primary dl-auto" href="#download" data-dl>
+      <span class="dl-icon" aria-hidden="true"></span><span class="dl-short">Download</span>
+    </a>
+  </div>
+</header>
+
+<main id="main">
+
+<!-- ============================== HERO ============================== -->
+<section class="hero">
+  <div class="hero-grid" aria-hidden="true"></div>
+  <div class="wrap hero-in">
+    <p class="status rv">
+      <span class="status-dot" aria-hidden="true"></span>
+      <span class="status-text" data-decode aria-hidden="true">Connecting…</span>
+    </p>
+    <h1 class="rv" style="--i:1">Cloudflare WARP that connects<br class="br-wide"> <span class="dim">where it's</span> blocked.</h1>
+    <p class="lede rv" style="--i:2">Campus, office and some ISP networks block WARP, and the app sits at <em>Connecting…</em> forever. Splitwire finds a Cloudflare address and port the network doesn't block, connects through it, and keeps checking that your sites open.</p>
+    <div class="cta rv" style="--i:3">
+      <a class="btn btn-lg btn-primary magnetic" href="#download" data-dl>
+        <span class="dl-icon" aria-hidden="true"></span>
+        <span class="dl-label">Download</span>
+      </a>
+      <a class="btn btn-lg btn-ghost" href="#demo">Try the live demo</a>
+    </div>
+    <p class="cta-meta rv" style="--i:4"><span data-dl-meta>macOS · Windows · Android</span> · <a href="#download" class="link">Other platforms</a></p>
+  </div>
+
+  <!-- ============================== LIVE DEMO ============================== -->
+  <div class="wrap" id="demo">
+    <figure class="demo rv" style="--i:5" data-demo>
+      <div class="demo-bar">
+        <span class="demo-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span class="demo-title">Live demo <span class="demo-tag">simulation · time-compressed</span></span>
+        <span class="demo-time mono">00.0s</span>
+      </div>
+      <canvas role="img" aria-label="Animated simulation: Splitwire finds an unblocked Cloudflare WARP endpoint and connects. Press play, or click the switch in the panel, to run it."></canvas>
+      <noscript><p class="demo-nojs">The live demo needs JavaScript. It shows WARP's default addresses being blocked, Splitwire connecting through 188.114.97.1:854, and every test site opening.</p></noscript>
+      <div class="demo-foot">
+        <button class="play" type="button" aria-label="Pause">
+          <svg class="i-play" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.8v10.4L13 8z" fill="currentColor"/></svg>
+          <svg class="i-pause" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h2.6v11H4zM9.4 2.5H12v11H9.4z" fill="currentColor"/></svg>
+        </button>
+        <div class="scrub-wrap">
+          <div class="scrub" role="slider" tabindex="0" aria-label="Demo timeline" aria-valuemin="0" aria-valuemax="16" aria-valuenow="0">
+            <div class="scrub-track"><div class="scrub-fill"></div></div>
+            <div class="scrub-knob"></div>
+          </div>
+          <div class="chapters"></div>
+        </div>
+      </div>
+      <figcaption class="demo-caption in">On this network the WARP app sits at <b>Connecting…</b> forever. Click the switch.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<!-- ============================== HOW ============================== -->
+<section class="sec" id="how">
+  <div class="wrap">
+    <p class="eyebrow rv">Why it connects when the WARP app doesn't</p>
+    <h2 class="rv" style="--i:1">The WARP app knocks on the same few doors.<br><span class="dim">Splitwire tries the ones a network can't close.</span></h2>
+
+    <div class="ranges rv" style="--i:2">
+      <div class="range is-bad">
+        <div class="range-head">
+          <code>162.159.192.0/24</code>
+          <span class="tag tag-bad">blocked</span>
+        </div>
+        <div class="range-bar"><span style="--w:100%"></span></div>
+        <p>WARP's default endpoints and <code>engage.cloudflareclient.com</code>. <mark class="marker">Only WARP uses them</mark>, so a network blocks them by IP, over UDP and TCP, and loses nothing.</p>
+      </div>
+      <div class="range is-good">
+        <div class="range-head">
+          <code>188.114.96.0/22</code>
+          <span class="tag tag-good">open</span>
+        </div>
+        <div class="range-bar"><span style="--w:22%"></span><span class="web" style="--w:78%"></span></div>
+        <p>Cloudflare answers WARP here too, but these addresses also carry ordinary Cloudflare traffic. <mark class="marker">Blocking them breaks a large part of the web.</mark></p>
+        <div class="legend"><span><i class="k-warp"></i>WARP</span><span><i class="k-web"></i>everything else</span></div>
+      </div>
+    </div>
+
+    <ol class="steps">
+      <li class="step rv" style="--i:0">
+        <span class="step-n mono">01</span>
+        <h3>Tries other endpoints</h3>
+        <p>Works through candidate <code>IP:port</code> pairs, <code>188.114.97.1:854</code> and <code>188.114.98.1:500</code> first, and keeps the first one that completes a WireGuard handshake.</p>
+      </li>
+      <li class="step rv" style="--i:1">
+        <span class="step-n mono">02</span>
+        <h3>WireGuard, not MASQUE</h3>
+        <p>Newer WARP versions prefer MASQUE, which didn't connect on the network this was built on. Splitwire switches the tunnel to WireGuard.</p>
+      </li>
+      <li class="step rv" style="--i:2">
+        <span class="step-n mono">03</span>
+        <h3>Saves what worked</h3>
+        <p>On macOS and Windows the endpoint is stored in WARP's own settings, so next time WARP connects straight away, even from the WARP app's switch. Android keeps it in the app.</p>
+      </li>
+      <li class="step rv" style="--i:3">
+        <span class="step-n mono">04</span>
+        <h3>On Android, registers itself</h3>
+        <p>Tries each address of Cloudflare's registration API in turn, and adds the 3 "reserved" bytes Cloudflare expects in every WireGuard packet, which stock WireGuard apps leave out.</p>
+      </li>
+    </ol>
+    <p class="note rv">Not a guaranteed way around every filter: a network that blocks all of Cloudflare's WARP addresses, or all UDP, will still stop it. The health check shows you whether it works on yours.</p>
+  </div>
+</section>
+
+<!-- ============================== FEATURES ============================== -->
+<section class="sec" id="features">
+  <div class="wrap">
+    <p class="eyebrow rv">Features</p>
+    <h2 class="rv" style="--i:1">One switch. It tells you<br><span class="dim">whether it's actually working.</span></h2>
+
+    <div class="bento">
+      <article class="card c-health rv" style="--i:0">
+        <div class="viz viz-health" aria-hidden="true">
+          <svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="50" class="ring-bg"/><circle cx="60" cy="60" r="50" class="ring"/></svg>
+          <div class="viz-health-n"><b class="mono">90</b><span>s</span></div>
+        </div>
+        <h3>Health check every 90 s</h3>
+        <p>Each test site is marked open, blocked (reset or no answer) or unreachable, with the reason. Checked only through whatever is on, never directly, so the filter doesn't learn to block those servers.</p>
+      </article>
+
+      <article class="card c-bypass rv" style="--i:1">
+        <div class="viz viz-split" aria-hidden="true">
+          <div class="pkt mono"><span class="pkt-a">ClientHello · store.steam</span><span class="pkt-b">powered.com</span></div>
+          <div class="split-note mono">--tlsrec 1+s</div>
+        </div>
+        <h3>The bypass, second <span class="tag">macOS · Windows</span></h3>
+        <p>For sites blocked by name (SNI), a local <a class="link" href="https://github.com/hufrea/byedpi">ByeDPI</a> splits the first packet right at the site name, so the firewall can't read it in one piece. Works without WARP installed.</p>
+      </article>
+
+      <article class="card c-residue rv" style="--i:2">
+        <div class="viz viz-restore" aria-hidden="true">
+          <div class="sw"><i></i></div>
+          <span class="mono">settings restored</span>
+        </div>
+        <h3>No residue</h3>
+        <p>Turning off or quitting puts your proxy settings back exactly as they were. The proxy setting fails open: if anything dies, your computer goes direct. The WARP endpoint it found stays in WARP until you reset it.</p>
+      </article>
+
+      <article class="card c-android rv" style="--i:3">
+        <div class="viz viz-tile" aria-hidden="true">
+          <div class="qs"><span class="qs-ic"><svg viewBox="0 0 24 24"><path d="M12,2 L4,5 V11 C4,16.05 7.41,20.76 12,22 C16.59,20.76 20,16.05 20,11 V5 Z" fill="currentColor"/><path d="M8.2,8.8 L12,12.6 L15.8,8.8 M12,12.6 V17.4" fill="none" stroke="#0a0a0a" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span><b>Splitwire</b><small>WARP on</small></span></div>
+        </div>
+        <h3>Android: WARP built in</h3>
+        <p>No WARP app, no account. One tap to set up, then one switch, a Quick Settings tile, a home-screen shortcut, and excluded apps for banking.</p>
+      </article>
+
+      <article class="card c-private rv" style="--i:4">
+        <div class="viz"><ul class="nots" aria-label="What Splitwire doesn't have">
+          <li><s>servers</s></li><li><s>accounts</s></li><li><s>telemetry</s></li>
+        </ul></div>
+        <h3>Nothing of its own in the middle</h3>
+        <p>No servers, no accounts, no telemetry. The only requests it makes itself are health checks, <code>warp-cli</code> calls, and on Android a device registration with Cloudflare's client API.</p>
+      </article>
+
+      <article class="card c-small rv" style="--i:5">
+        <div class="viz"><div class="big mono">~1<small>MB on macOS</small></div></div>
+        <h3>Small and native</h3>
+        <p>A universal macOS app for Apple Silicon and Intel, a Rust and Tauri tray app on Windows, Jetpack Compose on Android. Open at Login, single instance, plain-text log.</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!-- ============================== SCREENSHOTS ============================== -->
+<section class="sec" id="screens">
+  <div class="wrap">
+    <p class="eyebrow rv">Screenshots</p>
+    <h2 class="rv" style="--i:1">A panel, not a menu.</h2>
+    <div class="tabs rv" style="--i:2" role="tablist" aria-label="Screenshots by platform" data-tabs="shots">
+      <span class="tab-pill" aria-hidden="true"></span>
+      <button role="tab" type="button" data-tab="macos" aria-selected="true">macOS</button>
+      <button role="tab" type="button" data-tab="windows" aria-selected="false">Windows</button>
+      <button role="tab" type="button" data-tab="android" aria-selected="false">Android</button>
+    </div>
+    <div class="shots rv" style="--i:3">
+      <div class="shot-row" role="tabpanel" data-panel="shots:macos">
+        <img src="screenshots/mac-warp-dark.png" width="720" height="1204" loading="lazy" alt="macOS panel: WARP is on via 188.114.97.1:854, six of six test sites open">
+        <img src="screenshots/mac-both-dark.png" width="720" height="1204" loading="lazy" alt="macOS panel: bypass on with mixed results, dark">
+        <img src="screenshots/mac-bypass-light.png" width="720" height="1234" loading="lazy" alt="macOS panel: WARP not installed, bypass on, light">
+      </div>
+      <div class="shot-row" role="tabpanel" data-panel="shots:windows" hidden>
+        <img src="screenshots/windows-panel-light.png" width="358" height="435" loading="lazy" alt="Windows tray panel: WARP off, bypass on, 3 of 6 test sites open">
+      </div>
+      <div class="shot-row is-phone" role="tabpanel" data-panel="shots:android" hidden>
+        <img src="screenshots/android-setup-dark.png" width="540" height="1200" loading="lazy" alt="Android: accepting Cloudflare's terms, dark">
+        <img src="screenshots/android-on-dark.png" width="540" height="1200" loading="lazy" alt="Android: WARP on, dark">
+        <img src="screenshots/android-sites-dark.png" width="540" height="1200" loading="lazy" alt="Android: test sites expanded, dark">
+        <img src="screenshots/android-settings-dark.png" width="540" height="1200" loading="lazy" alt="Android settings, dark">
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================== FOR YOU ============================== -->
+<section class="sec" id="check">
+  <div class="wrap split">
+    <div>
+      <p class="eyebrow rv">Is this for you?</p>
+      <h2 class="rv" style="--i:1">Find out what kind of block you have.</h2>
+      <p class="rv" style="--i:2">Run this on the network that blocks things. It tells you whether sites are blocked by <b>name</b> or by <b>IP address</b>.</p>
+      <dl class="verdicts rv" style="--i:3">
+        <div><dt><code>Connection reset by peer</code> right after the TLS hello</dt><dd>Blocked by site name (SNI). <b>WARP, or the bypass.</b></dd></div>
+        <div><dt><code>Failed to connect</code> or <code>Timeout was reached</code>, and no <code>Connected</code> line</dt><dd>Blocked by IP address. <b>WARP only.</b></dd></div>
+        <div><dt>The page loads</dt><dd>Not blocked. You don't need it.</dd></div>
+      </dl>
+    </div>
+    <div class="term rv" style="--i:2">
+      <div class="term-bar"><span class="demo-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="mono">Terminal</span>
+        <button class="copy" type="button" data-copy="curl -v https://store.steampowered.com -o /dev/null 2>&1 | grep -Ei 'connected|reset|ssl|timed? ?out|failed to connect'" aria-label="Copy command"><span>Copy</span></button></div>
+      <pre class="mono"><span class="pr">$</span> <span data-type="curl -v https://store.steampowered.com -o /dev/null 2>&amp;1 | grep -Ei 'connected|reset|ssl|timed? ?out|failed to connect'">curl -v https://store.steampowered.com -o /dev/null 2>&amp;1 | grep -Ei 'connected|reset|ssl|timed? ?out|failed to connect'</span><span class="caret"></span>
+<span class="out" data-after>* Connected to store.steampowered.com (23.x.x.x) port 443
+<span class="bad">* Recv failure: Connection reset by peer</span>
+<span class="bad">* LibreSSL SSL_connect: Connection reset by peer in connection to store.steampowered.com:443</span>
+<span class="dimc"># connected, then reset at the TLS hello: blocked by name</span></span></pre>
+    </div>
+  </div>
+</section>
+
+<!-- ============================== DOWNLOAD ============================== -->
+<section class="sec dl" id="download">
+  <picture class="dl-art" aria-hidden="true">
+    <source srcset="assets/wire.webp" type="image/webp">
+    <img src="assets/wire.jpg" alt="" width="1672" height="940" loading="lazy">
+  </picture>
+  <div class="wrap">
+    <p class="eyebrow rv">Install</p>
+    <h2 class="rv" style="--i:1">Click, and it downloads.</h2>
+    <p class="sub rv" style="--i:2" data-detected>Pick your platform. The latest release, straight from GitHub.</p>
+
+    <div class="tabs tabs-lg rv" style="--i:3" role="tablist" aria-label="Platform" data-tabs="dl">
+      <span class="tab-pill" aria-hidden="true"></span>
+      <button role="tab" type="button" data-tab="macos" aria-selected="true">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M16.4 12.6c0-2.6 2.1-3.8 2.2-3.9-1.2-1.8-3.1-2-3.7-2-1.6-.2-3.1.9-3.9.9-.8 0-2-.9-3.4-.9-1.7 0-3.3 1-4.2 2.6-1.8 3.1-.5 7.7 1.3 10.2.9 1.2 1.9 2.6 3.2 2.6 1.3-.1 1.8-.8 3.3-.8 1.6 0 2 .8 3.4.8 1.4 0 2.3-1.3 3.1-2.5 1-1.4 1.4-2.8 1.4-2.9-.1 0-2.7-1-2.7-4.1zM13.9 5c.7-.9 1.2-2 1-3.2-1 0-2.3.7-3 1.5-.7.8-1.2 2-1.1 3.1 1.2.1 2.3-.6 3.1-1.4z"/></svg>
+        macOS</button>
+      <button role="tab" type="button" data-tab="windows" aria-selected="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 5.1l7.4-1v7.2H3zm8.3-1.2L21 2.5v8.8h-9.7zM3 12.2h7.4v7.2L3 18.4zm8.3 0H21V21l-9.7-1.4z"/></svg>
+        Windows</button>
+      <button role="tab" type="button" data-tab="android" aria-selected="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M17.6 9.5l1.7-3a.4.4 0 00-.7-.4l-1.8 3.1A10.7 10.7 0 0012 8.2c-1.7 0-3.3.4-4.8 1L5.4 6.1a.4.4 0 00-.7.4l1.7 3A9.9 9.9 0 001.5 17h21a9.9 9.9 0 00-4.9-7.5zM7 14.4a1 1 0 110-2 1 1 0 010 2zm10 0a1 1 0 110-2 1 1 0 010 2z"/></svg>
+        Android</button>
+    </div>
+
+    <!-- macOS -->
+    <div class="dl-panel" role="tabpanel" data-panel="dl:macos">
+      <div class="dl-main">
+        <a class="btn btn-xl btn-primary magnetic" data-asset="macos" href="https://github.com/arpanz/Splitwire/releases/latest/download/Splitwire-macos.zip">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5v9m0 0L4.5 7M8 10.5L11.5 7M2.5 13.5h11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          Download for macOS
+        </a>
+        <p class="dl-file mono"><span>Splitwire-macos.zip</span> · <span data-size="macos">0.8 MB</span> · <span data-tag>latest</span></p>
+        <p class="dl-req">macOS 14 or later · Apple Silicon and Intel</p>
+      </div>
+      <div class="dl-alt">
+        <p class="alt-h"><span class="tag tag-good">no warning</span> Or install from Terminal</p>
+        <div class="cmd"><code class="mono">curl -fsSL https://raw.githubusercontent.com/arpanz/Splitwire/main/install.sh | bash</code>
+          <button class="copy" type="button" data-copy="curl -fsSL https://raw.githubusercontent.com/arpanz/Splitwire/main/install.sh | bash" aria-label="Copy command"><span>Copy</span></button></div>
+        <p class="alt-note">Files fetched with curl aren't quarantined, so macOS opens the app without the "can't be opened" warning a browser download gets. No password needed.</p>
+      </div>
+      <ol class="how" data-steps="macos">
+        <li><b>Unzip</b> and move <b>Splitwire.app</b> to Applications, then open it.</li>
+        <li>When macOS says it can't be opened, click <b>Done</b>. Then go to <b>System Settings → Privacy &amp; Security</b>, scroll down and click <b>Open Anyway</b>.</li>
+        <li>Install Cloudflare's free <a class="link" href="https://one.one.one.one/">WARP app</a>, open it once and accept its terms. <span class="mute">(Skip this if you only want the bypass.)</span></li>
+        <li>Click the shield in the menu bar and turn <b>WARP</b> on.</li>
+      </ol>
+    </div>
+
+    <!-- Windows -->
+    <div class="dl-panel" role="tabpanel" data-panel="dl:windows" hidden>
+      <div class="dl-main">
+        <a class="btn btn-xl btn-primary magnetic" data-asset="windows" href="https://github.com/arpanz/Splitwire/releases/latest/download/Splitwire-windows-x64.zip">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5v9m0 0L4.5 7M8 10.5L11.5 7M2.5 13.5h11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          Download for Windows
+        </a>
+        <p class="dl-file mono"><span>Splitwire-windows-x64.zip</span> · <span data-size="windows">2.4 MB</span> · <span data-tag>latest</span></p>
+        <p class="dl-req">Windows 10 (1803+) or 11 · x64 · WebView2</p>
+        <p class="dl-warn"><span class="tag tag-warn">preview</span> CI builds and self-tests every change on Windows, but it hasn't been tried on a real filtered network yet.</p>
+      </div>
+      <div class="dl-alt">
+        <p class="alt-h"><span class="tag tag-good">no warning</span> Or install from PowerShell</p>
+        <div class="cmd"><code class="mono">irm https://raw.githubusercontent.com/arpanz/Splitwire/main/install.ps1 | iex</code>
+          <button class="copy" type="button" data-copy="irm https://raw.githubusercontent.com/arpanz/Splitwire/main/install.ps1 | iex" aria-label="Copy command"><span>Copy</span></button></div>
+        <p class="alt-note">Open PowerShell from the Start menu and paste it. No admin rights. Installs to your user folder and adds Splitwire to the Start menu.</p>
+      </div>
+      <ol class="how" data-steps="windows">
+        <li><b>Extract the whole zip</b> to a folder and run <b>Splitwire.exe</b>. Keep <code>ciadpi.exe</code> next to it.</li>
+        <li>If SmartScreen says "Windows protected your PC", click <b>More info → Run anyway</b>.</li>
+        <li>Install Cloudflare's free <a class="link" href="https://one.one.one.one/">WARP app</a>, open it once and accept its terms. <span class="mute">(Skip this if you only want the bypass.)</span></li>
+        <li>Click the shield in the taskbar tray (under <b>^</b> if hidden) and turn <b>WARP</b> on.</li>
+      </ol>
+    </div>
+
+    <!-- Android -->
+    <div class="dl-panel" role="tabpanel" data-panel="dl:android" hidden>
+      <div class="dl-main">
+        <a class="btn btn-xl btn-primary magnetic" data-asset="android" href="https://github.com/arpanz/Splitwire/releases/latest/download/Splitwire-android.apk">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5v9m0 0L4.5 7M8 10.5L11.5 7M2.5 13.5h11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          Download APK
+        </a>
+        <p class="dl-file mono"><span>Splitwire-android.apk</span> · <span data-size="android">12.3 MB</span> · <span data-tag>latest</span></p>
+        <p class="dl-req">Android 10 or later · no WARP app needed</p>
+      </div>
+      <div class="dl-alt dl-qr">
+        <div class="qr"><img src="assets/qr-apk.svg" width="100" height="100" alt="QR code linking to the Android APK download"></div>
+        <div>
+          <p class="alt-h">On a computer? Scan with your phone.</p>
+          <p class="alt-note">The code links to the same APK. Your phone's browser downloads it directly.</p>
+        </div>
+      </div>
+      <ol class="how" data-steps="android">
+        <li>Open the downloaded <b>Splitwire-android.apk</b>. If asked, allow your browser to install apps.</li>
+        <li>Open Splitwire, tap <b>Agree and turn on</b>, then <b>OK</b> when Android asks about the VPN.</li>
+        <li>That's it. No WARP app, no account.</li>
+      </ol>
+    </div>
+
+    <p class="sr-only" id="live" aria-live="polite"></p>
+    <p class="dl-more rv"><a class="link" href="https://github.com/arpanz/Splitwire/releases/latest">All files and SHA256SUMS</a> · <a class="link" href="https://github.com/arpanz/Splitwire#install">Build it yourself</a> · <a class="link" href="https://github.com/arpanz/Splitwire#uninstall">Uninstall</a></p>
+  </div>
+</section>
+
+<!-- ============================== SAFETY ============================== -->
+<section class="sec" id="safety">
+  <div class="wrap">
+    <div class="safety rv">
+      <div>
+        <p class="eyebrow">Privacy and safety</p>
+        <h2>Local, reversible, and honest about what it is.</h2>
+      </div>
+      <ul>
+        <li>ByeDPI and the proxy-config server listen on <code>127.0.0.1</code> only.</li>
+        <li><b>WARP</b> sends your traffic through Cloudflare, under <a class="link" href="https://www.cloudflare.com/application/privacypolicy/">Cloudflare's terms</a>. Your network sees only an encrypted tunnel.</li>
+        <li><b>The bypass is not a VPN.</b> Your network still sees which IP addresses you connect to.</li>
+        <li>Bypassing a network's filtering may break its rules. Check your campus or employer's acceptable-use policy. You are responsible for how you use this.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-in">
+    <div class="foot-brand">
+      <span class="brand-tile"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12,2 L4,5 V11 C4,16.05 7.41,20.76 12,22 C16.59,20.76 20,16.05 20,11 V5 Z" fill="currentColor"/><path d="M8.2,8.8 L12,12.6 L15.8,8.8 M12,12.6 V17.4" fill="none" stroke="var(--bg)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+      <div><b>Splitwire</b><span>MIT License · not affiliated with Cloudflare</span></div>
+    </div>
+    <p class="credits">The bypass is <a class="link" href="https://github.com/hufrea/byedpi">ByeDPI</a> by hufrea. The Android tunnel is <a class="link" href="https://git.zx2c4.com/wireguard-android">wireguard-android</a>. Inspired by <a class="link" href="https://github.com/Cosmic-Infinity/Sidestep">Sidestep</a>.</p>
+    <nav class="foot-links" aria-label="Footer">
+      <a class="roll" href="https://github.com/arpanz/Splitwire">Source</a>
+      <a class="roll" href="https://github.com/arpanz/Splitwire/releases">Releases</a>
+      <a class="roll" href="https://github.com/arpanz/Splitwire#troubleshooting">Troubleshooting</a>
+      <a class="roll" href="https://github.com/arpanz/Splitwire/issues">Issues</a>
+    </nav>
+  </div>
+</footer>
+
+<!-- after-download sheet -->
+<aside class="sheet" role="status" aria-label="Download next steps" hidden>
+  <div class="sheet-top">
+    <span class="sheet-spin" aria-hidden="true"></span>
+    <div><p class="sheet-k mono">Downloading</p><p id="sheet-h" class="sheet-h"></p></div>
+    <button class="sheet-x" type="button" aria-label="Close">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+  <p class="sheet-k2">Next</p>
+  <ol class="sheet-steps"></ol>
+  <div class="sheet-extra"></div>
+  <p class="sheet-retry">Didn't start? <a class="link" href="#">Download again</a></p>
+</aside>
+
+<script src="demo.js" defer></script>
+<script src="site.js" defer></script>
+</body>
+</html>
