@@ -23,6 +23,9 @@ enum Snapshot {
                 m.lastCheck = Date(); m.warpLoaded = true; m.warpStatus = "Connected"; m.warpEndpoint = "188.114.97.1:854" }),
             ("failed", { m in m.phase = .failed("ciadpi exited (status 9): listen: Address already in use")
                 m.warpLoaded = true; m.warpBusy = "Trying 188.114.98.1:500 (2 of 16)…" }),
+            ("many-sites", { m in m.phase = .on; m.activePort = 1080; m.lastCheck = Date()
+                m.results = (mixed + mixed.map { r("x." + $0.host, .pass, "HTTP 200") } + mixed.prefix(3).map { r("y." + $0.host, .pass, "HTTP 200") })
+                m.warpInstalled = false }),
             ("vpn-warpfail", { m in m.phase = .on; m.activePort = 1080; m.note = "A VPN carries all traffic (utun4), so the bypass may not apply."
                 m.warpLoaded = true; m.warpStatus = "Disconnected"
                 m.warpMessage = "No endpoint got through. The network seems to block WARP by address; Show Log lists the ones tried." }),

@@ -54,6 +54,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
 
         controller.launch()
+        if CommandLine.arguments.contains("--toggle-test") { runToggleTest() }
+    }
+
+    /// Development aid: drives the same path as the switch (off, on, then five quick flips)
+    /// and logs each step, so the reconcile logic can be checked without clicking.
+    func runToggleTest() {
+        let steps: [(Double, Bool)] = [(4, false), (8, true), (14, false), (14.1, true), (14.2, false), (14.3, true), (14.4, false)]
+        for (t, on) in steps {
+            DispatchQueue.main.asyncAfter(deadline: .now() + t) {
+                Log.write("toggle-test: setWanted(\(on))")
+                self.model.setOn(on)
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 22) {
+            Log.write("toggle-test: done; phase \(self.model.phase), pending \(self.model.pending)")
+        }
     }
 
     func applicationWillTerminate(_ n: Notification) {

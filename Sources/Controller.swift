@@ -271,7 +271,8 @@ final class Controller {
     // MARK: Settings (main)
 
     func saveFlags(_ text: String) {
-        let new = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // One line, single spaces: a Return in the box shouldn't end up in the stored flags.
+        let new = text.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" || $0 == "\r" }).joined(separator: " ")
         let flags = new.isEmpty ? Defaults.flags : new
         model.flagsError = nil
         model.validatingFlags = true

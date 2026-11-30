@@ -221,6 +221,7 @@ struct PopoverView: View {
                     }
                 }
             }
+            ScrollView {
             VStack(spacing: 2) {
                 if m.results.isEmpty {
                     ForEach(m.sites, id: \.self) { host in SiteRow(host: host, result: nil, direct: nil, pending: m.phase == .on || m.phase == .starting) }
@@ -228,6 +229,9 @@ struct PopoverView: View {
                     ForEach(m.results, id: \.host) { r in SiteRow(host: r.host, result: r, direct: m.directResult(r.host), pending: false) }
                 }
             }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(height: min(CGFloat(max(m.results.isEmpty ? m.sites.count : m.results.count, 1)) * 28, 28 * 10))
             if m.phase == .off || m.phase.isFailed {
                 Text("Turn the bypass on to check which of these open.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -406,10 +410,10 @@ enum SettingsPane: Int, CaseIterable {
             case .general: GeneralPane()
             case .sites:
                 ListPane(info: "Checked through the bypass every 90 seconds. Use sites that are blocked on this network. One per line.",
-                         defaults: Defaults.sites, value: m.sites, save: m.saveSites)
+                         defaults: Defaults.sites, key: \.sites, save: { m.saveSites($0) })
             case .routed:
                 ListPane(info: "Used when routing is set to “Only listed domains”. One per line; subdomains are included (gog.com also covers www.gog.com).",
-                         defaults: Defaults.routed, value: m.routed, save: m.saveRouted)
+                         defaults: Defaults.routed, key: \.routed, save: { m.saveRouted($0) })
             }
         }
         .frame(width: size.width, height: size.height)
@@ -476,7 +480,7 @@ struct GeneralPane: View {
         .formStyle(.grouped)
         .onAppear { if !loaded { flags = m.flags; loaded = true } }
         .onChange(of: m.flags) { _, new in flags = new }
-        .onChange(of: flags) { _, _ in m.flagsError = nil }
+        .onChange(of: flags) { old, _ in if loaded && !old.isEmpty { m.flagsError = nil } }
     }
 
     private var dirty: Bool {
@@ -489,8 +493,10 @@ struct ListPane: View {
     @EnvironmentObject var m: AppModel
     let info: String
     let defaults: [String]
-    let value: [String]
+    /// Read live from the model: the Settings window is reused, so a captured copy would go stale.
+    let key: KeyPath<AppModel, [String]>
     let save: (String) -> Void
+    private var value: [String] { m[keyPath: key] }
     @State private var text = ""
     @State private var loaded = false
 
