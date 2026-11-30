@@ -1,0 +1,58 @@
+<!doctype html>
+<!-- The 1200x630 share card (og:image) for the website. Render to docs/og.png with:
+       brand/make_og.sh
+     Uses the site's own fonts, colours and art, so it matches the page. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Splitwire share card</title>
+<style>
+  @font-face { font-family: "Geist"; src: url("../docs/assets/fonts/geist.woff2") format("woff2"); font-weight: 100 900; }
+  @font-face { font-family: "Geist Mono"; src: url("../docs/assets/fonts/geist-mono.woff2") format("woff2"); font-weight: 100 900; }
+  html, body { margin: 0; width: 1200px; height: 630px; overflow: hidden; background: #050505; }
+  body { font-family: "Geist", system-ui, sans-serif; color: #fafafa; -webkit-font-smoothing: antialiased; }
+  .card { position: relative; width: 1200px; height: 630px; overflow: hidden; isolation: isolate; }
+  .grid { position: absolute; inset: 0; z-index: -2;
+    background-image: linear-gradient(#1a1a1a 1px, transparent 1px), linear-gradient(90deg, #1a1a1a 1px, transparent 1px);
+    background-size: 60px 60px; background-position: -1px -1px;
+    -webkit-mask: radial-gradient(ellipse 60% 70% at 22% 40%, #000 10%, transparent 75%); opacity: .7; }
+  .glow { position: absolute; z-index: -2; left: -200px; top: -260px; width: 1000px; height: 760px;
+    background: radial-gradient(closest-side, rgba(255,255,255,.07), transparent 70%); }
+  .wire { position: absolute; z-index: -1; left: 300px; right: -60px; top: 250px; height: 440px;
+    background: url("../docs/assets/wire.jpg") center / cover no-repeat;
+    -webkit-mask: linear-gradient(90deg, transparent, #000 32%), linear-gradient(transparent, #000 25%, #000 75%, transparent);
+    -webkit-mask-composite: source-in; }
+  .in { position: absolute; left: 72px; top: 64px; right: 72px; bottom: 60px; display: flex; flex-direction: column; }
+  .brand { display: flex; align-items: center; gap: 16px; font-size: 34px; font-weight: 600; letter-spacing: -0.02em; }
+  .tile { width: 56px; height: 56px; border-radius: 14px; background: #fafafa; display: grid; place-items: center; }
+  .tile svg { width: 38px; height: 38px; }
+  .pill { margin-left: auto; display: inline-flex; align-items: center; gap: 12px; height: 44px; padding: 0 20px 0 16px;
+    border-radius: 999px; background: #0f0f0f; border: 1.5px solid #2a2a2a; font: 500 19px "Geist Mono", monospace; color: #d4d4d4; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; background: #22c55e; box-shadow: 0 0 0 6px rgba(34,197,94,.16); }
+  h1 { margin: 64px 0 0; font-size: 78px; line-height: 1.02; font-weight: 600; letter-spacing: -0.045em; max-width: 900px; }
+  h1 .dim { color: #6b6b6b; }
+  .foot { margin-top: auto; display: flex; align-items: center; gap: 18px; font: 500 22px "Geist Mono", monospace; color: #9a9a9a; }
+  .foot .sep { width: 5px; height: 5px; border-radius: 50%; background: #3a3a3a; }
+  .foot .url { margin-left: auto; color: #fafafa; }
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="glow"></div>
+  <div class="grid"></div>
+  <div class="wire"></div>
+  <div class="in">
+    <div class="brand">
+      <span class="tile"><svg viewBox="0 0 24 24"><path d="M12,2 L4,5 V11 C4,16.05 7.41,20.76 12,22 C16.59,20.76 20,16.05 20,11 V5 Z" fill="#0a0a0a"/><path d="M8.2,8.8 L12,12.6 L15.8,8.8 M12,12.6 V17.4" fill="none" stroke="#fafafa" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+      Splitwire
+      <span class="pill"><span class="dot"></span>Connected via 188.114.97.1:854</span>
+    </div>
+    <h1>Cloudflare WARP that connects <span class="dim">where it's</span> blocked.</h1>
+    <div class="foot">
+      <span>macOS</span><span class="sep"></span><span>Windows</span><span class="sep"></span><span>Android</span>
+      <span class="url">arpanz.github.io/Splitwire</span>
+    </div>
+  </div>
+</div>
+</body>
+</html>
