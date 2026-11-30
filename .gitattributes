@@ -1,0 +1,2 @@
+# The text file shipped in the Windows zip keeps Windows line endings.
+windows/README-Windows.txt text eol=crlf

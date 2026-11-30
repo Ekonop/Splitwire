@@ -1,0 +1,149 @@
+name: Windows
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "windows/**"
+      - "vendor/**"
+      - ".github/workflows/windows.yml"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ciadpi:
+    name: ciadpi.exe (mingw-w64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install mingw-w64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-x86-64
+
+      - name: Build ciadpi.exe
+        run: bash windows/build-ciadpi.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ciadpi
+          path: |
+            windows/dist/ciadpi.exe
+            windows/dist/LICENSE-ByeDPI.txt
+          if-no-files-found: error
+
+  windows:
+    name: Build, self-test, package
+    needs: ciadpi
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ciadpi
+          path: windows/dist
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows
+
+      - name: Unit tests (splitwire-core)
+        run: cargo test -p splitwire-core
+
+      - name: Build (release)
+        run: cargo build --release
+
+      # Changes this runner's per-user proxy settings and puts them back (see the source).
+      - name: Self-test (proxy settings, ciadpi, PAC, fail-open, controller)
+        timeout-minutes: 10
+        run: ./target/release/splitwire-selftest.exe dist/ciadpi.exe
+
+      - name: Clippy
+        run: cargo clippy --workspace -- -D warnings
+
+      - name: Screenshot (demo mode)
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          Copy-Item dist/ciadpi.exe target/release/ -Force
+          $p = Start-Process -FilePath ./target/release/Splitwire.exe -ArgumentList '--demo', 'on-mixed' -PassThru
+          Start-Sleep -Seconds 10
+          "Splitwire.exe pid $($p.Id), exited: $($p.HasExited)"
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+          $bmp = [System.Drawing.Bitmap]::new($b.Width, $b.Height)
+          $g = [System.Drawing.Graphics]::FromImage($bmp)
+          $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
+          $bmp.Save("$PWD/screenshot-demo-on-mixed.png", [System.Drawing.Imaging.ImageFormat]::Png)
+          $g.Dispose(); $bmp.Dispose()
+          "screen $($b.Width)x$($b.Height)"
+
+      - name: Upload screenshot
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshot-demo
+          path: windows/screenshot-demo-on-mixed.png
+          if-no-files-found: warn
+
+      - name: Stop Splitwire
+        if: always()
+        run: |
+          Get-Process -Name Splitwire, ciadpi -ErrorAction SilentlyContinue | Stop-Process -Force
+          exit 0
+
+      - name: Package
+        run: |
+          $stage = "$PWD/package/Splitwire"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item target/release/Splitwire.exe, dist/ciadpi.exe, dist/LICENSE-ByeDPI.txt, README-Windows.txt -Destination $stage
+          Copy-Item ../LICENSE -Destination "$stage/LICENSE.txt"
+          $zip = "$PWD/package/Splitwire-windows-x64.zip"
+          Compress-Archive -Path "$stage/*" -DestinationPath $zip -Force
+          $hash = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllText("$zip.sha256", "$hash  Splitwire-windows-x64.zip`n")
+          Get-ChildItem $stage | Format-Table Name, Length
+          Get-Content "$zip.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Splitwire-windows-x64
+          path: |
+            windows/package/Splitwire-windows-x64.zip
+            windows/package/Splitwire-windows-x64.zip.sha256
+          if-no-files-found: error
+
+      # Fork pull requests get no id-token, so provenance is for pushes and manual runs.
+      - name: Attest build provenance
+        if: github.event_name != 'pull_request'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: windows/package/Splitwire-windows-x64.zip

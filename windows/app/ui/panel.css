@@ -1,0 +1,167 @@
+/* The tray panel: a Windows 11 flyout, 360 px wide, as tall as its content. */
+
+html, body { background: var(--surface); overflow: hidden; }
+
+#root { width: 360px; display: flex; flex-direction: column; }
+
+/* ---------- Header ---------- */
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px;
+}
+.badge {
+  flex: none;
+  width: 42px;
+  height: 42px;
+  border-radius: 21px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+}
+.badge::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: currentColor;
+  opacity: 0.14;
+}
+html.dark .badge::before { opacity: 0.18; }
+.badge svg.i { width: 22px; height: 22px; position: relative; }
+.badge.tint-2 { color: var(--text-2); }
+
+.titles { flex: 1; min-width: 0; }
+.headline {
+  font-family: var(--font-display);
+  font-size: 15px;
+  line-height: 20px;
+  font-weight: 600;
+}
+.subline {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-2);
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+#busy { display: flex; }
+
+/* ---------- Banners ---------- */
+
+#banners { display: flex; flex-direction: column; gap: 8px; padding: 0 16px; }
+#banners:not(:empty) { padding-bottom: 12px; }
+
+/* ---------- Sections ---------- */
+
+.block { border-top: 1px solid var(--divider); padding: 14px 16px 16px; }
+
+.section-head {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  margin: -4px 0 6px;
+}
+.section-title {
+  flex: 1;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+.trailing { display: flex; align-items: center; gap: 6px; }
+.ago { font-size: 12px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+#check-busy { display: flex; width: 28px; justify-content: center; }
+#refresh svg.i { width: 15px; height: 15px; }
+
+/* ---------- Site rows ---------- */
+
+.site-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 -8px;
+  max-height: calc(10 * 32px + 9 * 2px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  padding: 0 8px;
+  border-radius: var(--radius-control);
+  flex: none;
+}
+.row:hover { background: var(--subtle-hover); }
+.row .status { width: 16px; height: 16px; display: flex; align-items: center; justify-content: center; flex: none; }
+.row .status .ring { width: 14px; height: 14px; color: var(--text-3); }
+.row .status.empty { color: var(--text-3); opacity: 0.6; }
+.row .host {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.row.muted .host { color: var(--text-2); }
+.row .detail { font-size: 12px; white-space: nowrap; flex: none; }
+.chip {
+  flex: none;
+  font-size: 11px;
+  line-height: 16px;
+  padding: 1px 7px 2px;
+  border-radius: 9px;
+  background: var(--chip);
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.hint { font-size: 12px; line-height: 16px; color: var(--text-2); margin-top: 8px; }
+
+/* ---------- WARP card ---------- */
+
+.warp-row { display: flex; align-items: center; gap: 12px; }
+.warp-row .glyph { width: 24px; display: flex; justify-content: center; flex: none; }
+.warp-row .glyph svg.i { width: 22px; height: 22px; }
+.warp-row .text { flex: 1; min-width: 0; }
+.warp-title { font-size: 13px; line-height: 18px; font-weight: 600; }
+.warp-detail { font-size: 12px; line-height: 16px; color: var(--text-2); margin-top: 1px; }
+.warp-row .action { flex: none; display: flex; align-items: center; }
+#warp .banner { margin-top: 10px; }
+#warp .link { margin-top: 10px; display: inline-block; }
+
+/* ---------- Footer ---------- */
+
+.foot {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 8px;
+  background: var(--footer);
+  border-top: 1px solid var(--divider);
+}
+.foot .spacer { flex: 1; }
+.foot-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font: inherit;
+  font-size: 13px;
+  line-height: 18px;
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text);
+}
+.foot-btn:hover { background: var(--subtle-hover); }
+.foot-btn:active { background: var(--subtle-press); color: var(--text-2); }
+.foot-btn svg.i { color: var(--text-2); }

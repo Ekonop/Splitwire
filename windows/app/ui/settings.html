@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Splitwire Settings</title>
+  <link rel="stylesheet" href="common.css">
+  <link rel="stylesheet" href="settings.css">
+</head>
+<body>
+  <div class="win">
+    <nav class="tabs" role="tablist">
+      <button class="tab" role="tab" data-pane="general" data-icon="tabGeneral">General</button>
+      <button class="tab" role="tab" data-pane="sites" data-icon="tabSites">Test Sites</button>
+      <button class="tab" role="tab" data-pane="routed" data-icon="tabRouted">Routed Domains</button>
+    </nav>
+
+    <main>
+      <section class="pane" id="pane-general" role="tabpanel">
+        <div class="card">
+          <div class="card-row">
+            <div class="label">
+              <div class="title">Open at Login</div>
+              <div class="caption" id="login-caption"></div>
+            </div>
+            <span class="switch-state" id="login-state">Off</span>
+            <button class="switch" id="login" role="switch" aria-checked="false" aria-label="Open at Login"></button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="title">Route through ByeDPI</div>
+          <div class="radios" role="radiogroup" aria-label="Route through ByeDPI">
+            <label class="radio"><input type="radio" name="route" value="all"><span>All web traffic</span></label>
+            <label class="radio"><input type="radio" name="route" value="only"><span id="only-label">Only listed domains</span></label>
+          </div>
+          <div class="caption" id="route-caption"></div>
+        </div>
+
+        <div class="card">
+          <div class="title">ByeDPI flags</div>
+          <textarea id="flags" rows="3"></textarea>
+          <div class="action-row">
+            <div class="status" id="flags-status"></div>
+            <button class="btn" id="flags-default">Default</button>
+            <button class="btn accent" id="flags-apply" title="Apply (Ctrl+S)">Apply</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="pane list-pane" id="pane-sites" role="tabpanel" hidden>
+        <p class="info">Checked through the bypass every 90 seconds. Use sites that are blocked on this network. One per line.</p>
+        <textarea id="sites-text"></textarea>
+        <div class="action-row">
+          <div class="status count" id="sites-count"></div>
+          <button class="btn" id="sites-defaults">Restore Defaults</button>
+          <button class="btn" id="sites-revert">Revert</button>
+          <button class="btn accent" id="sites-save" title="Save (Ctrl+S)">Save</button>
+        </div>
+      </section>
+
+      <section class="pane list-pane" id="pane-routed" role="tabpanel" hidden>
+        <p class="info">Used when routing is set to “Only listed domains”. One per line; subdomains are included (gog.com also covers www.gog.com).</p>
+        <textarea id="routed-text"></textarea>
+        <div class="action-row">
+          <div class="status count" id="routed-count"></div>
+          <button class="btn" id="routed-defaults">Restore Defaults</button>
+          <button class="btn" id="routed-revert">Revert</button>
+          <button class="btn accent" id="routed-save" title="Save (Ctrl+S)">Save</button>
+        </div>
+      </section>
+    </main>
+  </div>
+  <script src="common.js"></script>
+  <script src="settings.js"></script>
+</body>
+</html>

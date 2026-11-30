@@ -10,6 +10,8 @@ addresses.
 
 Everything runs on your Mac: no servers, no accounts, no telemetry. It is not a VPN.
 
+A Windows version (preview) lives in [`windows/`](windows). See [Windows](#windows).
+
 ---
 
 ## Contents
@@ -17,6 +19,7 @@ Everything runs on your Mac: no servers, no accounts, no telemetry. It is not a 
 - [Is this for you?](#is-this-for-you)
 - [Features](#features)
 - [Install](#install)
+- [Windows](#windows)
 - [Using it](#using-it)
 - [How it works](#how-it-works)
 - [Cloudflare WARP](#cloudflare-warp)
@@ -107,6 +110,87 @@ Then click the shield in the menu bar and flip the switch.
 
 > Used the earlier build called **ByeDPI Bar**? Quit it and delete it first, so two apps don't
 > manage the proxy settings at once. Splitwire recognises and cleans up the settings it left.
+
+---
+
+## Windows
+
+A Windows port lives in [`windows/`](windows): the same design, with a tray icon, a panel and
+a Settings window. It is a **preview**. CI builds it and runs a self-test on a Windows machine
+on every change, but it hasn't been tried on a real filtered network yet.
+
+**Download:** `Splitwire-windows-x64.zip` from [Releases](https://github.com/arpanz/Splitwire/releases)
+once there is one, or from the latest run of the
+[Windows workflow](https://github.com/arpanz/Splitwire/actions/workflows/windows.yml) (artifact
+`Splitwire-windows-x64`, needs a GitHub sign-in, and arrives as a zip inside a zip). It holds
+`Splitwire.exe`, `ciadpi.exe`, both licences and `README-Windows.txt`, with a `.sha256` file next to
+it. Builds from `main` carry a provenance attestation:
+
+```sh
+gh attestation verify Splitwire-windows-x64.zip -R arpanz/Splitwire
+```
+
+Extract the whole zip to a folder, keep `ciadpi.exe` next to `Splitwire.exe`, and run it. No
+installer, no admin rights. Needs Windows 10 (1803 or later) or 11, x64, with the WebView2
+runtime (built into Windows 11 and current Windows 10).
+
+**What's different from macOS:**
+
+| | macOS | Windows |
+|---|---|---|
+| Decoy packets | Not available | **Available.** The default flags add a fake-packet group (below) |
+| Setting it changes | Auto-proxy URL of each hardware network service | Your per-user (WinINet) proxy settings: "Use setup script" on; "Automatically detect settings" and a manual proxy off while on. No admin |
+| Restoring | Saved before any change; put back on Turn Off, Quit, ByeDPI exiting, logout, next launch after a crash | Same, including sign-out and shutdown. ciadpi dies with the app (Job Object) |
+| Open at Login | Login Items | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `Splitwire` |
+| Cloudflare WARP | `warp-cli` | Same, `warp-cli.exe` from the WARP client |
+| Settings | `defaults` domain `io.github.arpanz.splitwire` | `%APPDATA%\Splitwire\` (`settings.json`, and `owned.json` while your old settings are saved) |
+| Log | `~/Library/Logs/Splitwire.log` | `%LOCALAPPDATA%\Splitwire\Splitwire.log` |
+
+Default flags on Windows:
+
+```
+--tlsrec 1+s -A torst,ssl_err --tlsrec 1:30:1+s -A torst,ssl_err --tlsrec 1+s --split 1+s --disorder 3+s -A torst,ssl_err --disorder 1 --fake -1
+```
+
+The first two groups match macOS. The third splits before sending out of order, because a bare
+`--disorder` misbehaves on Windows. The last is upstream ByeDPI's Windows decoy recipe. It comes
+last because decoys are the least stable option on Windows, so it only runs for IPs where the
+others failed.
+
+**Known limits:**
+
+- **SmartScreen and antivirus.** The app isn't code-signed. On "Windows protected your PC", click
+  **More info → Run anyway**. Defender may flag a tool that gets around network filters: if you
+  trust the build (check the SHA256), allow it in *Windows Security → Virus & threat protection →
+  Protection history*, then extract the zip again.
+- **Apps that ignore the Windows proxy settings** don't use it. Browsers do. Some apps use
+  WinHTTP or their own settings, and Microsoft Store apps may not reach a proxy on `127.0.0.1`.
+  WARP covers everything.
+- **VPN and dial-up connections** have their own proxy settings in Windows, and a VPN that carries
+  all traffic takes precedence. The panel says when a VPN is active.
+- **Untested on real blocked networks** on Windows so far.
+
+To undo everything by hand, see `README-Windows.txt` in the zip.
+
+**Build from source.** `ciadpi.exe` is cross-compiled with mingw-w64, on Linux or macOS (or WSL):
+
+```sh
+git clone --recursive https://github.com/arpanz/Splitwire.git
+cd Splitwire
+windows/build-ciadpi.sh    # needs: apt install gcc-mingw-w64-x86-64, or brew install mingw-w64
+```
+
+The app is built on Windows with stable Rust (MSVC toolchain):
+
+```bat
+cd windows
+cargo build --release
+copy dist\ciadpi.exe target\release\
+target\release\Splitwire.exe
+```
+
+`target\release\splitwire-selftest.exe dist\ciadpi.exe` runs the same end-to-end check as CI. It
+changes your proxy settings and puts them back.
 
 ---
 
@@ -403,6 +487,13 @@ Sources/
 vendor/byedpi     ByeDPI, as a git submodule (pinned)
 build.sh          builds the universal, ad-hoc-signed Splitwire.app
 Info.plist        menu-bar-only app (LSUIElement)
+windows/          the Windows port, a Cargo workspace
+  core/           splitwire-core: proxy settings, ciadpi, PAC server, checks, WARP, controller
+  core/src/bin/selftest.rs  splitwire-selftest, the end-to-end check CI runs on Windows
+  app/            Splitwire.exe: the Tauri 2 shell (tray icon, panel, Settings window)
+  build-ciadpi.sh cross-compiles ciadpi.exe with mingw-w64 into windows/dist/
+  README-Windows.txt  the read-me shipped in the zip
+.github/workflows/windows.yml  builds ciadpi.exe, tests, self-tests and packages the zip
 ```
 
 No Xcode project: `build.sh` calls `swiftc` and `make` directly.

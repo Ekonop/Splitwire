@@ -1,0 +1,31 @@
+[package]
+name = "splitwire"
+description = "Splitwire for Windows: tray icon, panel and Settings window (Tauri shell)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+default-run = "Splitwire"
+
+[[bin]]
+name = "Splitwire"
+path = "src/main.rs"
+
+[features]
+# Production asset serving. The Tauri CLI normally turns this on for release builds; CI
+# builds with plain cargo, so it is on by default here.
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+splitwire-core = { path = "../core" }
+tauri = { version = "2.13", features = ["tray-icon", "image-png"] }
+tauri-plugin-single-instance = "2.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# --screenshot in demo mode reads the NSWindow's number for `screencapture -l`.
+objc2 = "0.6"

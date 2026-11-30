@@ -1,0 +1,121 @@
+/* The Settings window: Mica background, a tab bar, Windows 11 Settings-style cards. */
+
+html, body { height: 100%; background: var(--bg); overflow: hidden; }
+
+.win { height: 100%; display: flex; flex-direction: column; }
+
+/* ---------- Tabs (SelectorBar) ---------- */
+
+.tabs {
+  display: flex;
+  gap: 4px;
+  padding: 12px 20px 0;
+  flex: none;
+}
+.tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font: inherit;
+  font-size: 14px;
+  height: 40px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-2);
+}
+.tab:hover { background: var(--subtle-hover); color: var(--text); }
+.tab svg.i { width: 16px; height: 16px; }
+.tab[aria-selected="true"] { color: var(--text); font-weight: 600; }
+.tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 2px;
+  width: 16px;
+  height: 3px;
+  margin-left: -8px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.pane { flex: 1; min-height: 0; padding: 12px 20px 20px; display: flex; flex-direction: column; gap: 8px; }
+
+/* ---------- Cards ---------- */
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+html.dark .card { border-color: rgba(0, 0, 0, 0.2); }
+.card-row { display: flex; align-items: center; gap: 12px; }
+.card-row .label { flex: 1; min-width: 0; }
+.title { font-size: 14px; line-height: 20px; }
+.caption { font-size: 12px; line-height: 16px; color: var(--text-2); }
+.caption.warn { color: var(--orange); }
+html:not(.dark) .caption.warn { color: #9d5d00; }
+.card-row .caption { margin-top: 2px; }
+.switch-state { font-size: 14px; color: var(--text); min-width: 24px; text-align: right; }
+
+/* ---------- Radios ---------- */
+
+.radios { display: flex; flex-direction: column; gap: 2px; }
+.radio { display: flex; align-items: center; gap: 10px; min-height: 30px; font-size: 14px; }
+.radio input {
+  appearance: none;
+  -webkit-appearance: none;
+  margin: 0;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1px solid var(--strong-stroke);
+  background: var(--control);
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.radio input::after {
+  content: "";
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: transparent;
+  transition: width 0.12s, height 0.12s;
+}
+.radio:hover input:not(:checked) { background: var(--subtle-hover); }
+.radio input:checked { background: var(--accent); border-color: var(--accent); }
+.radio input:checked::after { width: 8px; height: 8px; background: var(--accent-text); }
+html:not(.dark) .radio input:checked::after { background: #fff; }
+.radio:hover input:checked::after { width: 10px; height: 10px; }
+html.kbd .radio input:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
+
+/* ---------- Text areas and action rows ---------- */
+
+#flags { height: 82px; }
+.list-pane textarea { flex: 1; min-height: 0; }
+.info { margin: 0 0 4px; font-size: 13px; line-height: 18px; color: var(--text-2); }
+
+.action-row { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.action-row .status {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-2);
+}
+.action-row .status .ring { margin-top: 0; }
+.action-row .status .i { margin-top: 0; }
+.action-row .status.error { color: var(--red); }
+.action-row .status .msg { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+html:not(.kbd) .radio input:focus { outline: none; }

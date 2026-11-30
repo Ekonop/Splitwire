@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Splitwire</title>
+  <link rel="stylesheet" href="common.css">
+  <link rel="stylesheet" href="panel.css">
+</head>
+<body>
+  <div id="root">
+    <header class="head">
+      <div class="badge" id="badge"></div>
+      <div class="titles">
+        <div class="headline" id="headline">Bypass is off</div>
+        <div class="subline" id="subline">Traffic goes direct.</div>
+      </div>
+      <span id="busy" hidden></span>
+      <button class="switch" id="switch" role="switch" aria-checked="false" aria-label="Bypass"
+              title="Turn the bypass on or off (Ctrl+T)"></button>
+    </header>
+
+    <div id="banners"></div>
+
+    <section class="block" id="sites">
+      <div class="section-head">
+        <span class="section-title">Test sites</span>
+        <span class="trailing">
+          <span class="ago" id="ago"></span>
+          <span id="check-busy" hidden></span>
+          <button class="icon-btn" id="refresh" title="Check now, also without the bypass (Ctrl+R)" aria-label="Check now"></button>
+        </span>
+      </div>
+      <div class="site-list" id="site-list"></div>
+      <div class="hint" id="hint" hidden>Turn the bypass on to check which of these open.</div>
+    </section>
+
+    <section class="block" id="warp" hidden></section>
+
+    <footer class="foot">
+      <button class="foot-btn" data-action="settings" title="Settings (Ctrl+,)"></button>
+      <button class="foot-btn" data-action="log" title="Open the log"></button>
+      <span class="spacer"></span>
+      <button class="foot-btn" data-action="quit" title="Quit Splitwire (Ctrl+Q)"></button>
+    </footer>
+  </div>
+  <script src="common.js"></script>
+  <script src="panel.js"></script>
+</body>
+</html>

@@ -1,0 +1,6 @@
+target/
+# build-ciadpi.sh output and CI packaging
+dist/
+build/
+package/
+screenshot-*.png

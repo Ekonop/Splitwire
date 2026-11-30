@@ -1,0 +1,45 @@
+//! Splitwire for Windows, minus the UI.
+//!
+//! Same design as the macOS app (see `../../Sources/Controller.swift`): ByeDPI's ciadpi runs
+//! as a SOCKS proxy on 127.0.0.1, Windows is pointed at it with a PAC served on 127.0.0.1
+//! that fails open, the user's previous proxy settings are saved *before* any change and
+//! restored on off, quit, ciadpi death, session end and the next launch after a crash.
+//!
+//! Module owners (parallel build): `log`, `settings`, `proxy`, `autostart`, `engine` are the
+//! Win32 system layer; `pac`, `probe`, `warp`, `controller` are the logic layer. Public
+//! signatures in these files are the contract between them and the Tauri shell in `../app`:
+//! change a signature only if unavoidable, and say so.
+//!
+//! Everything compiles on macOS too (stubs where Win32 is needed) so the UI can be run there
+//! in demo mode and the logic can be unit-tested.
+
+pub mod autostart;
+pub mod controller;
+pub mod engine;
+pub mod log;
+pub mod pac;
+pub mod probe;
+pub mod proxy;
+pub mod settings;
+pub mod warp;
+
+/// Runs `program` with no console window (CREATE_NO_WINDOW on Windows) and returns
+/// (exit code, stdout+stderr). Exit code -1 if it could not be started.
+pub fn run_hidden(program: &str, args: &[&str]) -> (i32, String) {
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    match cmd.output() {
+        Ok(o) => {
+            let mut s = String::from_utf8_lossy(&o.stdout).into_owned();
+            s.push_str(&String::from_utf8_lossy(&o.stderr));
+            (o.status.code().unwrap_or(-1), s)
+        }
+        Err(e) => (-1, e.to_string()),
+    }
+}

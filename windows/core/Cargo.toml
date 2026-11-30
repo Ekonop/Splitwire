@@ -1,0 +1,30 @@
+[package]
+name = "splitwire-core"
+description = "Splitwire for Windows: everything except the UI (proxy settings, ciadpi, PAC server, checks, WARP)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# End-to-end check on a real Windows machine (CI): `splitwire-selftest <ciadpi.exe>`.
+[[bin]]
+name = "splitwire-selftest"
+path = "src/bin/selftest.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Owned by the system-layer agent: add Win32 features here as needed.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinInet",
+    "Win32_NetworkManagement_Rras",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_System_Registry",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_SystemInformation",
+] }
