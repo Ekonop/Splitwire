@@ -120,6 +120,7 @@ fn steps_c_to_e(engine: &mut Engine, lan_before: &ConnSettings) -> Step {
     let port = engine::free_port(settings::SOCKS_PORT, &[]);
     let started = engine.start(settings::DEFAULT_FLAGS, port);
     check(started.is_ok(), "ciadpi started for steps c-e", started.err().unwrap_or(format!("port {port}")))?;
+    check(wait_until(Duration::from_secs(5), || engine::port_listening(port)), "ciadpi listening for steps c-e", port)?;
 
     let pac = step_c_pac(port, lan_before)?;
     step_d_through_ciadpi(port, &pac)?;
@@ -148,7 +149,8 @@ fn step_a_default_flags(ciadpi: &Path) -> Step {
         let ms = t.elapsed().as_millis();
         check(started.is_ok(), "Engine::start(DEFAULT_FLAGS)", started.err().unwrap_or(format!("port {port}, {ms} ms")))?;
         check(engine.is_running(), "is_running()", "true")?;
-        check(engine::port_listening(port), "port listening", format!("127.0.0.1:{port}"))?;
+        // start() returns after 1.5 s even if a cold first launch hasn't bound yet.
+        check(wait_until(Duration::from_secs(5), || engine::port_listening(port)), "port listening", format!("127.0.0.1:{port}"))?;
         check(engine.port() == port && engine.flags() == settings::DEFAULT_FLAGS, "port() and flags() report the start args", port)?;
         engine.stop();
         check(!engine.is_running(), "stop(): not running", "false")?;
@@ -301,7 +303,9 @@ fn request_scenario(title: &str) -> (bool, bool) {
 
     // WinINet, like browsers that follow the Windows settings. Informational.
     let xhr = format!(
-        "try {{ $x = New-Object -ComObject MSXML2.XMLHTTP; $x.open('GET', '{TEST_URL}', $false); $x.send(); \"HTTP $($x.status)\" }} \
+        "try {{ $x = New-Object -ComObject MSXML2.XMLHTTP; $x.open('GET', '{TEST_URL}', $true); $x.send(); \
+         $t = [Diagnostics.Stopwatch]::StartNew(); while ($x.readyState -ne 4 -and $t.Elapsed.TotalSeconds -lt 30) {{ Start-Sleep -Milliseconds 100 }}; \
+         if ($x.readyState -ne 4) {{ $x.abort(); \"ERROR no answer in 30 s\"; exit 1 }}; \"HTTP $($x.status)\" }} \
          catch {{ \"ERROR $($_.Exception.Message)\"; exit 1 }}"
     );
     let (code, out, ms) = powershell("powershell.exe", &xhr);
@@ -370,7 +374,7 @@ fn controller_on_off(ctl: &Controller, lan_before: &ConnSettings) -> Step {
     let (s, ms) = wait_for(ctl, limit, |s| !s.busy && matches!(s.phase, Phase::On | Phase::Failed(_)));
     check(s.phase == Phase::On, "SetOn(true) -> On", format!("{:?} after {ms} ms, port {:?}, note {:?}", s.phase, s.active_port, s.note))?;
     let port = s.active_port.ok_or("On without an active_port")?;
-    check(engine::port_listening(port), "ciadpi listening", port)?;
+    check(wait_until(Duration::from_secs(5), || engine::port_listening(port)), "ciadpi listening", port)?;
 
     let lan = proxy::get(None)?;
     let ours = lan.flags & PROXY_TYPE_AUTO_PROXY_URL != 0 && proxy::is_ours(lan.autoconfig_url.as_deref());

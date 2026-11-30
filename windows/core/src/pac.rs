@@ -179,6 +179,38 @@ pub fn script(socks: Option<u16>, domains: &[String]) -> String {
     TEMPLATE.replace("@PORT@", &p.to_string()).replace("@LIST@", &list)
 }
 
+/// GET a URL on this machine (http://127.0.0.1:<port>/...) over a plain TcpStream, 3 s
+/// timeouts, and return the body ("" on any failure). Used to check the PAC is being served
+/// without spawning curl.exe, whose occasional slow start under antivirus must not be able
+/// to turn the bypass off.
+pub fn fetch_local(url: &str) -> String {
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+    use std::time::Duration;
+    let Some(rest) = url.strip_prefix("http://127.0.0.1:") else { return String::new() };
+    let (port, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    let Ok(port) = port.parse::<u16>() else { return String::new() };
+    let t = Duration::from_secs(3);
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let Ok(mut s) = TcpStream::connect_timeout(&addr, t) else { return String::new() };
+    let _ = s.set_read_timeout(Some(t));
+    let _ = s.set_write_timeout(Some(t));
+    let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    if s.write_all(req.as_bytes()).is_err() {
+        return String::new();
+    }
+    let mut buf = Vec::new();
+    let _ = s.take(1 << 20).read_to_end(&mut buf);
+    let text = String::from_utf8_lossy(&buf);
+    match text.split_once("\r\n\r\n") {
+        Some((head, body)) if head.starts_with("HTTP/1.1 200") || head.starts_with("HTTP/1.0 200") => body.to_string(),
+        _ => String::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -244,6 +276,10 @@ mod tests {
         assert_eq!(body, script(Some(1090), &["example.com".into()]));
         assert!(body.contains("127.0.0.1:1090"));
         assert!(pac.failure().is_none());
+        // The controller's curl-free check.
+        assert_eq!(fetch_local(&pac.url()), script(Some(1090), &["example.com".into()]));
+        assert_eq!(fetch_local("http://127.0.0.1:1/x"), "");
+        assert_eq!(fetch_local("https://example.com/"), "");
     }
 
     #[test]

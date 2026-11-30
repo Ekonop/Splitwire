@@ -85,9 +85,6 @@ jobs:
         timeout-minutes: 10
         run: ./target/release/splitwire-selftest.exe dist/ciadpi.exe
 
-      - name: Clippy
-        run: cargo clippy --workspace -- -D warnings
-
       - name: Screenshot (demo mode)
         continue-on-error: true
         timeout-minutes: 3
@@ -147,3 +144,7 @@ jobs:
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: windows/package/Splitwire-windows-x64.zip
+
+      - name: Clippy
+        # Last, so a lint in code first compiled on Windows here never blocks the zip above.
+        run: cargo clippy --workspace -- -D warnings

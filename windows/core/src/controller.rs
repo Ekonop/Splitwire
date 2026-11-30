@@ -25,7 +25,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::engine::{self, Engine};
-use crate::pac::PacServer;
+use crate::pac::{self, PacServer};
 use crate::probe::{self, SiteResult};
 use crate::proxy::{self, ConnSettings, PROXY_TYPE_AUTO_PROXY_URL, PROXY_TYPE_DIRECT};
 use crate::settings::{self, Settings, DEFAULT_FLAGS, PAC_PORT, SOCKS_PORT};
@@ -315,7 +315,7 @@ impl Shared {
         let spawned = std::thread::Builder::new().name("splitwire-check".into()).spawn(move || {
             let outcome = catch_unwind(AssertUnwindSafe(|| {
                 // Is Windows actually being told to use the proxy? (Fetch the PAC as it would.)
-                let pac_ok = probe::fetch(&pac_url).contains(&format!("127.0.0.1:{port}"));
+                let pac_ok = pac::fetch_local(&pac_url).contains(&format!("127.0.0.1:{port}"));
                 let via = probe::probe_all(&sites, Some(port));
                 let dir = if direct { Some(probe::probe_all(&sites, None)) } else { None };
                 (pac_ok, via, dir)
@@ -632,7 +632,7 @@ impl Worker {
                     return;
                 }
                 // Look again here: an off/on since the check makes the first look stale.
-                if probe::fetch(&self.sh.pac.url()).contains(&format!("127.0.0.1:{port}")) {
+                if pac::fetch_local(&self.sh.pac.url()).contains(&format!("127.0.0.1:{port}")) {
                     return;
                 }
                 self.fail("the proxy auto-config file is not being served");
@@ -834,6 +834,14 @@ impl Worker {
         let mut keep: Vec<ConnSettings> = Vec::new();
         for prev in self.owned.clone() {
             let name = conn_name(&prev.connection);
+            // Only undo our own change. If something else (the user, IT policy, a VPN client)
+            // has set the proxy since, putting the old snapshot back would clobber it.
+            if let Ok(now) = proxy::get(prev.connection.as_deref()) {
+                if !proxy::is_ours(now.autoconfig_url.as_deref()) {
+                    crate::log!("proxy settings on {name} were changed by something else since Splitwire set them; leaving them as they are");
+                    continue;
+                }
+            }
             match proxy::restore(&prev) {
                 Ok(()) => crate::log!("proxy settings restored on {name}"),
                 Err(e) => {

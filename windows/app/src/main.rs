@@ -409,8 +409,11 @@ fn send(shell: tauri::State<'_, Shell>, command: UiCommand) {
     shell.send(command.into());
 }
 
+/// Async on purpose: building a window inside a synchronous command deadlocks on Windows
+/// (sync commands run on the main thread inside WebView2's message callback; see
+/// `WebviewWindowBuilder::build`'s docs). An async command runs off the main thread.
 #[tauri::command]
-fn open_settings(app: AppHandle) { open_settings_window(&app); }
+async fn open_settings(app: AppHandle) { open_settings_window(&app); }
 
 #[tauri::command]
 fn show_log(shell: tauri::State<'_, Shell>) {

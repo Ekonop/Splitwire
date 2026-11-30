@@ -66,7 +66,8 @@ impl Engine {
         }
     }
 
-    /// Stops any running child, then starts ciadpi with FIXED_ARGS + `-p port` + tokenize(flags).
+    /// Stops any running child, then starts ciadpi with FIXED_ARGS, `-p port`, tokenize(flags),
+    /// and `-i 127.0.0.1 -p port` again (last, so it wins over anything in the flags).
     /// Refuses forbidden flags. Waits until the port answers (up to ~1.5 s; ciadpi calls
     /// StartServiceCtrlDispatcher first) or the child exits; on exit, Err with its output.
     /// Still running but not answering after 1.5 s counts as started (as on macOS).
@@ -84,11 +85,16 @@ impl Engine {
         args.push("-p".into());
         args.push(port.to_string());
         args.extend(tokenize(flags));
+        // Again after the user's flags: for ciadpi the last -i/-p wins, so nothing in them can
+        // move the listener off 127.0.0.1:<port> even if forbidden_flag missed a spelling.
+        args.extend(["-i".to_string(), "127.0.0.1".to_string(), "-p".to_string(), port.to_string()]);
 
         let (out_r, out_w) = std::io::pipe().map_err(|e| format!("could not start ciadpi: {}", e))?;
         let err_w = out_w.try_clone().map_err(|e| format!("could not start ciadpi: {}", e))?;
         let mut cmd = Command::new(&self.binary);
         cmd.args(&args).stdin(Stdio::null()).stdout(out_w).stderr(err_w);
+        // ciadpi reads these (shadowsocks plugin mode) and would change its listener.
+        cmd.env_remove("SS_LOCAL_PORT").env_remove("SS_PLUGIN_OPTIONS");
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -294,16 +300,53 @@ fn describe(status: ExitStatus) -> String {
 /// Flags that would move ciadpi off 127.0.0.1:<our port> or detach it.
 pub const FORBIDDEN_FLAGS: &[&str] = &["-i", "--ip", "-p", "--port", "-D", "--daemon", "-w", "--pidfile"];
 
-/// The first forbidden token: an exact match, a "--long=value" form, or a short flag with its
-/// value attached ("-p1080").
+/// ciadpi's long options (vendor/byedpi/main.c, `options[]`). getopt_long accepts any
+/// unambiguous prefix, so "--po 9000" is "--port 9000".
+const LONG_OPTIONS: &[&str] = &[
+    "daemon", "pidfile", "no-domain", "no-udp", "help", "version", "ip", "port", "transparent",
+    "conn-ip", "buf-size", "max-conn", "debug", "tfo", "auto", "auto-mode", "cache-ttl",
+    "tcp-timeout", "tls-timeout", "copy", "cache-file", "proto", "hosts", "pf", "round", "split",
+    "disorder", "oob", "disoob", "fake", "fake-sni", "ttl", "fake-data", "fake-offset",
+    "fake-tls-mod", "oob-data", "mod-http", "tlsrec", "tlsminor", "udp-fake", "def-ttl",
+    "wait-send", "await-int", "drop-sack", "protect-path", "ipset", "connect-to", "rst",
+];
+const FORBIDDEN_LONG: &[&str] = &["ip", "port", "daemon", "pidfile"];
+/// Short options that would move or detach the listener.
+const FORBIDDEN_SHORT: &[char] = &['i', 'p', 'D', 'w'];
+/// Short options that take no value, so another option letter can follow them ("-Ui...").
+const SHORT_NO_ARG: &[char] = &['D', 'N', 'X', 'U', 'h', 'v', 'E', 'F', 'S', 'Z', 'Y', '0'];
+
+/// The first token that would set the listen address or port, or daemonise, the way
+/// ciadpi's getopt_long would read it: "-p 1", "-p1", "-Up1" (short options grouped),
+/// "--port=1", "--po 1" (unambiguous prefixes). Defence in depth: the app also repeats
+/// "-i 127.0.0.1 -p <port>" after the user's flags, and the last one wins.
 pub fn forbidden_flag(flags: &str) -> Option<String> {
-    tokenize(flags).into_iter().find(|tok| {
-        FORBIDDEN_FLAGS.iter().any(|f| {
-            tok == f
-                || (f.starts_with("--") && tok.starts_with(&format!("{}=", f)))
-                || (f.len() == 2 && !tok.starts_with("--") && tok.len() > 2 && tok.starts_with(f))
-        })
-    })
+    tokenize(flags).into_iter().find(|tok| is_forbidden(tok))
+}
+
+fn is_forbidden(tok: &str) -> bool {
+    if let Some(long) = tok.strip_prefix("--") {
+        let name = long.split('=').next().unwrap_or("");
+        if name.is_empty() {
+            return false;
+        }
+        if LONG_OPTIONS.contains(&name) {
+            return FORBIDDEN_LONG.contains(&name);
+        }
+        let matches: Vec<&&str> = LONG_OPTIONS.iter().filter(|o| o.starts_with(name)).collect();
+        return matches.len() == 1 && FORBIDDEN_LONG.contains(matches[0]);
+    }
+    if let Some(cluster) = tok.strip_prefix('-') {
+        for c in cluster.chars() {
+            if FORBIDDEN_SHORT.contains(&c) {
+                return true;
+            }
+            if !SHORT_NO_ARG.contains(&c) {
+                break; // this option takes a value: the rest of the token is that value
+            }
+        }
+    }
+    false
 }
 
 /// Splits on whitespace, honouring double quotes.
@@ -545,6 +588,16 @@ mod tests {
         assert_eq!(forbidden_flag("--daemon").as_deref(), Some("--daemon"));
         assert_eq!(forbidden_flag("--ipx 1"), None);
         assert_eq!(forbidden_flag("--disorder 1 -A torst"), None);
+        // Grouped short options and long-option prefixes, as getopt_long reads them.
+        assert_eq!(forbidden_flag("-Ui0.0.0.0").as_deref(), Some("-Ui0.0.0.0"));
+        assert_eq!(forbidden_flag("-Np 9000").as_deref(), Some("-Np"));
+        assert_eq!(forbidden_flag("--po 9000").as_deref(), Some("--po"));
+        assert_eq!(forbidden_flag("--por=9000").as_deref(), Some("--por=9000"));
+        assert_eq!(forbidden_flag("--da").as_deref(), Some("--da"));
+        assert_eq!(forbidden_flag("--ipset x").as_deref(), None);
+        assert_eq!(forbidden_flag("--p 1"), None); // ambiguous: ciadpi rejects it itself
+        assert_eq!(forbidden_flag("-s1 -d1+s --fake -1 -t 8"), None);
+        assert_eq!(forbidden_flag("-sp"), None); // "p" is -s's value here
     }
 
     #[test]
@@ -621,7 +674,7 @@ mod tests {
             assert_eq!(e.port(), port);
             assert_eq!(e.flags(), "--split 1+s \"a b\"");
             let args = std::fs::read_to_string(&out).unwrap();
-            assert_eq!(args.trim(), format!("-i 127.0.0.1 -U -p {} --split 1+s a b", port));
+            assert_eq!(args.trim(), format!("-i 127.0.0.1 -U -p {port} --split 1+s a b -i 127.0.0.1 -p {port}"));
             e.stop();
             assert!(!e.is_running());
             assert_eq!(e.take_unexpected_exit(), None);
