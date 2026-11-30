@@ -303,10 +303,10 @@ fn request_scenario(title: &str) -> (bool, bool) {
 
     // WinINet, like browsers that follow the Windows settings. Informational.
     let xhr = format!(
-        "try {{ $x = New-Object -ComObject MSXML2.XMLHTTP; $x.open('GET', '{TEST_URL}', $true); $x.send(); \
-         $t = [Diagnostics.Stopwatch]::StartNew(); while ($x.readyState -ne 4 -and $t.Elapsed.TotalSeconds -lt 30) {{ Start-Sleep -Milliseconds 100 }}; \
-         if ($x.readyState -ne 4) {{ $x.abort(); \"ERROR no answer in 30 s\"; exit 1 }}; \"HTTP $($x.status)\" }} \
-         catch {{ \"ERROR $($_.Exception.Message)\"; exit 1 }}"
+        "$j = Start-Job {{ try {{ $x = New-Object -ComObject MSXML2.XMLHTTP; $x.open('GET', '{TEST_URL}', $false); $x.send(); \"HTTP $($x.status)\" }} \
+         catch {{ \"ERROR $($_.Exception.Message)\" }} }}; \
+         if (Wait-Job $j -Timeout 30) {{ $r = Receive-Job $j; $r; if ($r -notlike 'HTTP*') {{ exit 1 }} }} \
+         else {{ Stop-Job $j; \"ERROR no answer in 30 s\"; exit 1 }}"
     );
     let (code, out, ms) = powershell("powershell.exe", &xhr);
     timing("MSXML2.XMLHTTP (WinINet)", code == 0, ms, &out);
