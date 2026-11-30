@@ -654,8 +654,9 @@ impl Shared {
                 m.state.warp.stopping = false;
                 m.state.warp.status = status;
                 m.state.warp.loaded = true;
+                let refusal = warp::take_refusal();
                 if !ok && !stopped && !late_stop {
-                    m.state.warp.message = Some(failed.to_string());
+                    m.state.warp.message = Some(refusal.unwrap_or_else(|| failed.to_string()));
                 }
                 (m.retarget_kick(), late_stop)
             });
@@ -742,7 +743,9 @@ type WarpJobFn = fn(&mut dyn FnMut(String), &dyn Fn() -> bool) -> bool;
 /// Trying WARP's own addresses first means an open network never gets the override.
 fn warp_connect_job(progress: &mut dyn FnMut(String), stop: &dyn Fn() -> bool) -> bool {
     let saved = warp::endpoint_override();
-    warp::connect();
+    if !warp::connect() {
+        return false; // WARP refused; run_warp shows its words
+    }
     if warp::wait_connected(14, stop) {
         crate::log!("WARP connected {}", if saved.is_some() { "with the saved endpoint" } else { "on its own addresses" });
         return true;

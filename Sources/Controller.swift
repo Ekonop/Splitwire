@@ -445,15 +445,15 @@ final class Controller {
         warpTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.refreshWarp(endpoint: false) }
     }
 
-    /// Connects with the current endpoint override; if there is none, or it doesn't connect
-    /// within 14 s, searches for a working endpoint.
+    /// Connects as WARP is set up (the saved endpoint override, or WARP's own addresses); if
+    /// that doesn't connect within 14 s, searches for a working endpoint. Trying WARP's own
+    /// addresses first means an open network never gets the override.
     func warpConnect() {
         runWarp("Connecting…") { progress in
-            if Warp.endpointOverride() != nil {
-                Warp.connect()
-                if Warp.waitConnected(14) { Log.write("WARP connected with the saved endpoint"); return true }
-                Log.write("WARP did not connect with the saved endpoint; searching")
-            }
+            let how = Warp.endpointOverride() == nil ? "on its own addresses" : "with the saved endpoint"
+            if let error = Warp.connect() { return error }
+            if Warp.waitConnected(14) { Log.write("WARP connected \(how)"); return nil }
+            Log.write("WARP did not connect \(how); searching")
             return self.search(progress)
         }
     }
@@ -463,27 +463,30 @@ final class Controller {
     }
 
     func warpDisconnect() {
-        runWarp(Controller.disconnecting) { _ in Warp.disconnect(); return true }
+        runWarp(Controller.disconnecting) { _ in Warp.disconnect(); return nil }
     }
 
-    private func search(_ progress: @escaping (String) -> Void) -> Bool {
+    /// nil when an endpoint got through, else what to tell the user.
+    private func search(_ progress: @escaping (String) -> Void) -> String? {
         let n = min(16, Warp.candidates.count)
-        return Warp.findEndpoint(maxTries: n) { i, ep in progress("Trying \(ep) (\(i) of \(n))…") } != nil
+        switch Warp.findEndpoint(maxTries: n, progress: { i, ep in progress("Trying \(ep) (\(i) of \(n))…") }) {
+        case .success: return nil
+        case .failure(let e): return e.message
+        }
     }
 
-    private func runWarp(_ start: String, _ job: @escaping (@escaping (String) -> Void) -> Bool) {
+    /// Runs a WARP job off the main thread; `job` returns nil on success, else the message to show.
+    private func runWarp(_ start: String, _ job: @escaping (@escaping (String) -> Void) -> String?) {
         guard model.warpBusy == nil else { return }
         model.warpBusy = start
         model.warpMessage = nil
         let progress: (String) -> Void = { text in DispatchQueue.main.async { self.model.warpBusy = text } }
         DispatchQueue.global(qos: .userInitiated).async {
-            let ok = job(progress)
+            let error = job(progress)
             DispatchQueue.main.async {
                 self.model.warpBusy = nil
                 self.refreshWarp()
-                if !ok {
-                    self.model.warpMessage = "No endpoint got through. The network seems to block WARP by address; Show Log lists the ones tried."
-                }
+                self.model.warpMessage = error
             }
         }
     }

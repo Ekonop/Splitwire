@@ -23,7 +23,7 @@
     <string name="sub_permission">Android asks once before Splitwire can start.</string>
     <string name="sub_warp_via">via %1$s</string>
     <string name="sub_warp_all">All traffic goes through Cloudflare.</string>
-    <string name="sub_warp_setup">Set up WARP below to use it.</string>
+    <string name="sub_warp_setup">Tap Agree and turn on below.</string>
     <string name="sub_warp_no_handshake">Waiting for a handshake…</string>
 
     <string name="switch_desc">Turn %1$s on or off</string>
@@ -50,13 +50,11 @@
 
     <!-- WARP card -->
     <string name="warp_title">Cloudflare WARP</string>
-    <string name="warp_terms_text">WARP sends all traffic through Cloudflare. Using it means you accept Cloudflare\'s\u0020</string>
+    <string name="warp_terms_text">WARP sends all traffic through Cloudflare. Splitwire registers a free WARP device for this phone, with no account. By turning it on you agree to Cloudflare\'s\u0020</string>
     <string name="warp_terms_link">terms</string>
     <string name="warp_terms_url" translatable="false">https://www.cloudflare.com/application/terms/</string>
-    <string name="accept">Accept</string>
-    <string name="warp_not_set_up">Not set up</string>
-    <string name="warp_setup_detail">Registers a free WARP device with Cloudflare.</string>
-    <string name="warp_set_up">Set up WARP</string>
+    <string name="warp_agree_turn_on">Agree and turn on</string>
+    <string name="warp_setting_up">Setting up…</string>
     <string name="warp_connected">Connected</string>
     <string name="warp_connecting">Connecting</string>
     <string name="warp_ready">Ready</string>

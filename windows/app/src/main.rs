@@ -43,6 +43,8 @@ struct Opts {
     screenshot: Option<PathBuf>,
     theme: Option<String>,
     autostart: bool,
+    /// --quit: tells a running Splitwire to quit (as from its menu); the installer uses it.
+    quit: bool,
 }
 
 impl Opts {
@@ -56,6 +58,7 @@ impl Opts {
                 "--screenshot" => o.screenshot = args.next().map(PathBuf::from),
                 "--theme" => o.theme = args.next().filter(|t| t == "dark" || t == "light"),
                 "--autostart" => o.autostart = true,
+                "--quit" => o.quit = true,
                 _ => {}
             }
         }
@@ -602,6 +605,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayParts> {
 fn main() {
     let opts = Opts::parse();
     let demo = opts.is_demo();
+    let quit_only = opts.quit && !demo;
     let snaps = match (&opts.screenshot, demo) {
         (Some(_), true) => 1 + 3, // the panel, and Settings' three tabs
         _ => 0,
@@ -618,7 +622,11 @@ fn main() {
     let mut builder = tauri::Builder::default();
     if !demo {
         // Must be the first plugin. A second launch shows the first one's panel.
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if args.iter().any(|a| a == "--quit") {
+                quit(app.clone());
+                return;
+            }
             let anchor = app.tray_by_id("splitwire").and_then(|t| t.rect().ok().flatten()).map(|r| place::Anchor::from_rect(&r));
             show_panel(app, anchor);
         }));
@@ -630,6 +638,10 @@ fn main() {
             get_state, send, open_settings, show_log, get_warp, quit, hide_panel, resize_panel, window_ready, snap
         ])
         .setup(move |app| {
+            if quit_only {
+                // --quit with no Splitwire running: nothing to do.
+                std::process::exit(0);
+            }
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             let handle = app.handle().clone();

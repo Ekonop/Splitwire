@@ -43,7 +43,36 @@ enum Warp {
         return nil
     }
 
-    static func connect() { cmd(["connect"]) }
+    enum Failure: Error {
+        /// No candidate connected.
+        case noEndpoint
+        /// warp-cli refused (for example WARP isn't set up yet); its own words.
+        case cli(String)
+
+        var message: String {
+            switch self {
+            case .noEndpoint:
+                return "No endpoint got through. The network seems to block WARP by address; Show Log lists the ones tried."
+            case .cli(let why):
+                return "WARP said: \(why) If you haven't yet, open the Cloudflare WARP app once and accept its terms."
+            }
+        }
+    }
+
+    /// Asks WARP to connect. nil if it accepted, else the message for the user.
+    static func connect() -> String? {
+        let r = cmd(["connect"])
+        guard r.status != 0 else { return nil }
+        return refused(r.out).message
+    }
+
+    private static func refused(_ out: String) -> Failure {
+        var why = out.trimmingCharacters(in: .whitespacesAndNewlines)
+        if why.isEmpty { why = "warp-cli connect failed." }
+        if !why.hasSuffix(".") { why += "." }
+        Log.write("warp-cli connect failed: \(why)")
+        return .cli(why)
+    }
     static func disconnect() { cmd(["disconnect"]) }
 
     /// Waits up to `seconds` for "Connected".
@@ -58,21 +87,27 @@ enum Warp {
     /// Tries each candidate endpoint over WireGuard until WARP connects. Leaves WARP connected
     /// on the winner. If none works, removes the override and disconnects.
     /// `progress` is called (on the calling thread) before each attempt. Runs for minutes at worst.
-    static func findEndpoint(maxTries: Int = 16, progress: (Int, String) -> Void) -> String? {
+    static func findEndpoint(maxTries: Int = 16, progress: (Int, String) -> Void) -> Result<String, Failure> {
         cmd(["tunnel", "protocol", "set", "WireGuard"])
+        var outcome = Result<String, Failure>.failure(.noEndpoint)
         for (i, ep) in candidates.prefix(maxTries).enumerated() {
             progress(i + 1, ep)
             cmd(["disconnect"])
             cmd(["tunnel", "endpoint", "set", ep])
-            cmd(["connect"])
+            let r = cmd(["connect"])
+            if r.status != 0 {
+                // WARP itself refused (not set up, or another problem): no endpoint will help.
+                outcome = .failure(refused(r.out))
+                break
+            }
             if waitConnected(14) {
                 Log.write("WARP connected via \(ep)")
-                return ep
+                return .success(ep)
             }
             Log.write("WARP endpoint \(ep) did not connect")
         }
         cmd(["disconnect"])
         cmd(["tunnel", "endpoint", "reset"])
-        return nil
+        return outcome
     }
 }

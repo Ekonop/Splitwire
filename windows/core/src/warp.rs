@@ -110,7 +110,34 @@ pub fn tunnelling() -> bool {
     status().as_deref() == Some("Connected") && full_tunnel(settings().1.as_deref())
 }
 
-pub fn connect() { cmd(&["connect"]); }
+/// What warp-cli said when it last refused to connect (for example: WARP isn't set up yet).
+/// Taken by the controller to show instead of its generic message.
+static REFUSAL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Asks WARP to connect. False if warp-cli refused; `take_refusal` then has its words.
+pub fn connect() -> bool {
+    let (code, out) = cmd(&["connect"]);
+    if code == 0 {
+        return true;
+    }
+    let mut why = out.trim().to_string();
+    if why.is_empty() {
+        why = "warp-cli connect failed".into();
+    }
+    if !why.ends_with('.') {
+        why.push('.');
+    }
+    crate::log!("warp-cli connect failed: {why}");
+    *REFUSAL.lock().unwrap_or_else(|e| e.into_inner()) = Some(why);
+    false
+}
+
+/// The user-facing message for the last refusal, if any (and clears it).
+pub fn take_refusal() -> Option<String> {
+    REFUSAL.lock().unwrap_or_else(|e| e.into_inner()).take().map(|why| {
+        format!("WARP said: {why} If you haven't yet, open the Cloudflare WARP app once and accept its terms.")
+    })
+}
 pub fn disconnect() { cmd(&["disconnect"]); }
 
 /// Waits up to `seconds` for "Connected"; gives up early (false) once `stop()` is true.
@@ -175,7 +202,10 @@ pub fn find_endpoint(max_tries: usize, progress: &mut dyn FnMut(usize, &str), st
         progress(i + 1, ep);
         cmd(&["disconnect"]);
         cmd(&["tunnel", "endpoint", "set", ep]);
-        cmd(&["connect"]);
+        if !connect() {
+            // WARP itself refused (not set up, or another problem): no endpoint will help.
+            break;
+        }
         if wait_connected(14, stop) {
             crate::log!("WARP connected via {ep}");
             return Some(ep.clone());

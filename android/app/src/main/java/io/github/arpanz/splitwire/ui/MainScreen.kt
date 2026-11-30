@@ -42,6 +42,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -120,7 +121,7 @@ fun MainScreen(
             }
         }
 
-        WarpCard(state, api, Modifier.entrance(1))
+        WarpCard(state, api, onSetOn, Modifier.entrance(1))
         AnimatedVisibility(state.warpReady, enter = expandVertically(smooth()) + fadeIn(), exit = shrinkVertically(smooth()) + fadeOut()) {
             SitesCard(state, onCheck = api::checkNow, Modifier.entrance(2))
         }
@@ -465,18 +466,26 @@ private fun SiteRow(host: String, result: SiteResult?, pending: Boolean, modifie
 // MARK: WARP
 
 @Composable
-private fun WarpCard(state: UiState, api: SplitwireApi, modifier: Modifier) {
+private fun WarpCard(state: UiState, api: SplitwireApi, onSetOn: (Boolean) -> Unit, modifier: Modifier) {
     val w = state.warp
     val res = LocalResources.current
     val s = LocalStatusColors.current
     val c = MaterialTheme.colorScheme
+    // "Agree and turn on": once the device is registered, turn WARP on (asks for VPN consent the
+    // first time). A failed registration cancels it; the button is there to try again.
+    var turnOnWhenReady by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(w.registered, w.busy, w.message) {
+        if (!turnOnWhenReady || w.busy != null) return@LaunchedEffect
+        if (w.registered) {
+            turnOnWhenReady = false
+            onSetOn(true)
+        } else if (w.message != null) {
+            turnOnWhenReady = false // registration failed; the message says why
+        }
+    }
     SectionCard(title = stringResource(R.string.warp_title), modifier = modifier) {
         AnimatedContent(
-            targetState = when {
-                !w.termsAccepted -> 0
-                !w.registered -> 1
-                else -> 2
-            },
+            targetState = if (w.registered) 1 else 0,
             transitionSpec = { (fadeIn(smooth()) + scaleIn(smooth(), initialScale = 0.96f)) togetherWith fadeOut(smooth()) using SizeTransform(clip = false) },
             label = "warpStage",
         ) { stage ->
@@ -495,13 +504,21 @@ private fun WarpCard(state: UiState, api: SplitwireApi, modifier: Modifier) {
                         }
                         Text(text, style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant)
                         Spacer(Modifier.height(14.dp))
-                        PillButton(onClick = api::acceptWarpTerms) { Text(stringResource(R.string.accept), fontWeight = FontWeight.SemiBold) }
-                    }
-                    1 -> {
-                        WarpStatusRow(AppIcons.CloudOutline, c.onSurfaceVariant, w.busy ?: stringResource(R.string.warp_not_set_up), stringResource(R.string.warp_setup_detail), busy = w.busy != null)
-                        Spacer(Modifier.height(14.dp))
-                        PillButton(onClick = api::registerWarp, enabled = w.busy == null) {
-                            Text(stringResource(R.string.warp_set_up), fontWeight = FontWeight.SemiBold)
+                        PillButton(
+                            onClick = {
+                                api.acceptWarpTerms()
+                                turnOnWhenReady = true
+                                api.registerWarp()
+                            },
+                            enabled = w.busy == null,
+                        ) {
+                            if (w.busy != null) {
+                                CircularProgressIndicator(Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
+                                Spacer(Modifier.width(10.dp))
+                                Text(stringResource(R.string.warp_setting_up), fontWeight = FontWeight.SemiBold)
+                            } else {
+                                Text(stringResource(R.string.warp_agree_turn_on), fontWeight = FontWeight.SemiBold)
+                            }
                         }
                         WarpMessage(w.message)
                     }

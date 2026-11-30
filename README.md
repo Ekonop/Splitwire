@@ -166,23 +166,60 @@ shortcut and excluded apps.
 
 ## Install
 
-### Download
+### On a Mac
 
-From the [latest release](https://github.com/arpanz/Splitwire/releases/latest):
+1. Open **Terminal**, paste this and press Return:
 
-| File | For | Notes |
-|---|---|---|
-| `Splitwire-macos.zip` | macOS 14+, Apple silicon and Intel | Unzip and move **Splitwire.app** to Applications. It isn't notarized, so the first time **right-click → Open**, then **Open** (or allow it under *System Settings → Privacy & Security*) |
-| `Splitwire-android.apk` | Android 10+ | Open it on the phone and allow installing from your browser or file manager. Signed with a development key, so a later Play Store build can't update it in place |
-| `Splitwire-windows-x64.zip` | Windows 10 (1803+) / 11, x64 | See [Windows](#windows) |
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/arpanz/Splitwire/main/install.sh | bash
+   ```
 
-`SHA256SUMS.txt` in the release lists each file's checksum.
+2. Install Cloudflare's free [WARP app](https://one.one.one.one/), open it once and accept its
+   terms. (Skip this if you only want the bypass.)
+3. Click the shield in the menu bar and turn **WARP** on.
 
-### Build it yourself (macOS)
+### On Windows
 
-Takes about a minute, and macOS trusts apps you build locally, so there's no Gatekeeper warning.
+1. Open **PowerShell** (Start menu → type `PowerShell`), paste this and press Enter:
 
-**Needs:** macOS 14+ and Xcode or the Command Line Tools (`xcode-select --install`).
+   ```powershell
+   irm https://raw.githubusercontent.com/arpanz/Splitwire/main/install.ps1 | iex
+   ```
+
+2. Install Cloudflare's free [WARP app](https://one.one.one.one/), open it once and accept its
+   terms. (Skip this if you only want the bypass.)
+3. Click the shield in the taskbar tray (under **^** if hidden) and turn **WARP** on.
+
+### On Android
+
+1. On your phone, download
+   **[Splitwire-android.apk](https://github.com/arpanz/Splitwire/releases/latest/download/Splitwire-android.apk)**
+   and open it. If asked, allow your browser to install apps.
+2. Open Splitwire, tap **Agree and turn on**, then **OK**.
+
+That's it. No WARP app needed on Android.
+
+Running the installer again updates Splitwire. To remove it, see [Uninstall](#uninstall).
+
+<details>
+<summary><b>Other ways to install</b> (zip download, or build it yourself)</summary>
+
+**Download the zip instead.** All files are on the
+[latest release](https://github.com/arpanz/Splitwire/releases/latest). The apps aren't signed
+with a paid Apple or Microsoft certificate, so a downloaded copy gets a warning the first time:
+
+- **macOS** (`Splitwire-macos.zip`): unzip, move **Splitwire.app** to Applications and open it.
+  When macOS says it can't be opened, click **Done**, then go to *System Settings → Privacy &
+  Security*, scroll down and click **Open Anyway**.
+- **Windows** (`Splitwire-windows-x64.zip`): extract the whole zip to a folder and run
+  `Splitwire.exe`. If SmartScreen says "Windows protected your PC", click **More info → Run
+  anyway**.
+
+The installers above avoid these warnings: files they download aren't marked as coming from the
+internet. `SHA256SUMS.txt` in the release lists each file's checksum.
+
+**Build it yourself (macOS).** Needs macOS 14+ and Xcode or the Command Line Tools
+(`xcode-select --install`):
 
 ```sh
 git clone --recursive https://github.com/arpanz/Splitwire.git
@@ -191,15 +228,13 @@ cd Splitwire
 open ~/Applications/Splitwire.app
 ```
 
-- `./build.sh` alone builds `Splitwire.app` in the repo folder without installing it.
-- If you cloned without `--recursive`, the script fetches the ByeDPI submodule itself.
-- `install` copies the app to `~/Applications`, quitting a running copy first.
-
-Then click the shield in the menu bar: turn WARP on (needs the free [WARP client](https://one.one.one.one/)),
-or the bypass.
+`./build.sh` alone builds `Splitwire.app` in the repo folder without installing it. For
+Windows and Android, see their sections below.
 
 > Used the earlier build called **ByeDPI Bar**? Quit it and delete it first, so two apps don't
 > manage the proxy settings at once. Splitwire recognises and cleans up the settings it left.
+
+</details>
 
 ---
 
@@ -209,20 +244,19 @@ A Windows port lives in [`windows/`](windows): the same design, with a tray icon
 a Settings window. It is a **preview**. CI builds it and runs a self-test on a Windows machine
 on every change, but it hasn't been tried on a real filtered network yet.
 
-**Download:** `Splitwire-windows-x64.zip` from the [latest release](https://github.com/arpanz/Splitwire/releases/latest),
-or a newer build from the latest run of the
+**Install:** see [Install](#on-windows) (one PowerShell line, no admin rights). It installs to
+`%LOCALAPPDATA%\Programs\Splitwire` and adds Splitwire to the Start menu. Needs Windows 10 (1803
+or later) or 11, x64, with the WebView2 runtime (built into Windows 11 and current Windows 10).
+
+The release zip holds `Splitwire.exe`, `ciadpi.exe` (keep them together), both licences and
+`README-Windows.txt`. Newer builds are on the latest run of the
 [Windows workflow](https://github.com/arpanz/Splitwire/actions/workflows/windows.yml) (artifact
-`Splitwire-windows-x64`, needs a GitHub sign-in, and arrives as a zip inside a zip). It holds
-`Splitwire.exe`, `ciadpi.exe`, both licences and `README-Windows.txt`, with a `.sha256` file next to
-it. Builds from `main` carry a provenance attestation:
+`Splitwire-windows-x64`, needs a GitHub sign-in). Builds from `main` carry a provenance
+attestation:
 
 ```sh
 gh attestation verify Splitwire-windows-x64.zip -R arpanz/Splitwire
 ```
-
-Extract the whole zip to a folder, keep `ciadpi.exe` next to `Splitwire.exe`, and run it. No
-installer, no admin rights. Needs Windows 10 (1803 or later) or 11, x64, with the WebView2
-runtime (built into Windows 11 and current Windows 10).
 
 **What's different from macOS:**
 
@@ -290,12 +324,11 @@ An Android app lives in [`android/`](android). It does one thing: **Cloudflare W
 in, on networks that block WARP's usual addresses. There's no ByeDPI bypass on Android. Needs
 Android 10 or later.
 
-- **One switch.** Tap the switch or the status card. The first time, Android asks once whether
-  Splitwire may run a VPN.
-- **Set up inside the app.** Accept Cloudflare's terms, then *Set up WARP* registers a device
-  with Cloudflare's client API. No account, and no WARP app needed. Registration tries each
-  address the API resolves to, because some networks block one of Cloudflare's ranges but not
-  the other.
+- **One tap to start.** *Agree and turn on* registers a free WARP device with Cloudflare's
+  client API (no account, no WARP app), then turns WARP on. Android asks once whether Splitwire
+  may run a VPN. Registration tries each address the API resolves to, because some networks
+  block one of Cloudflare's ranges but not the other.
+- **One switch** after that, plus the shortcuts below.
 - **Find a working endpoint** tries WARP endpoints (addresses and ports) until one answers,
   then keeps it. `188.114.97.1:854` is tried first.
 - **Test sites** are checked through WARP every 90 seconds while it's on.
@@ -310,9 +343,6 @@ WireGuard sends zeros and drops such replies. So WireGuard sends to a small rela
 on `127.0.0.1`. The relay writes the client id into each outgoing packet, zeroes it in each
 reply, and talks to Cloudflare over a socket that bypasses the VPN. If the app dies, Android
 takes the VPN down and the phone goes direct.
-
-**Download** `Splitwire-android.apk` from the [latest release](https://github.com/arpanz/Splitwire/releases/latest)
-and open it on the phone (allow installing from your browser or file manager when asked).
 
 **Build from source.** Android Studio, or with the Android SDK installed:
 
@@ -374,8 +404,10 @@ forever. On the network this was built on, some addresses in `188.114.96.0/22` w
 blocked, and WARP connected over WireGuard when forced to `188.114.97.1:854` or
 `188.114.98.1:500`. MASQUE did not connect there.
 
-- **Turning WARP on** uses the saved endpoint override. If there is none, or it doesn't connect within
-  14 s, it searches.
+- **Turning WARP on** connects as WARP is set up (the saved endpoint override, or WARP's own
+  addresses). If that doesn't connect within 14 s, it searches. On an open network WARP never
+  gets an override. If `warp-cli` refuses to connect (for example WARP was never set up), the
+  panel shows WARP's own message instead of searching.
 - **Find a working endpoint** sets WireGuard and tries up to 16 candidate `IP:port` pairs with
   `warp-cli tunnel endpoint set`, keeping the first that connects. The override lives in WARP's
   own settings, so the WARP app's switch works too afterwards. If none connects, it removes the
@@ -605,9 +637,8 @@ Items*. After rebuilding, check the tick again: the new build has a new signatur
 
 ## Uninstall
 
-1. Settings → General → turn off **Open at Login**.
-2. Panel → **Quit**. This restores your proxy settings.
-3. Remove the app and its preferences:
+**Mac:** Settings → General → turn off **Open at Login**, then **Quit** from the panel (this
+restores your proxy settings). Then in Terminal:
 
 ```sh
 rm -rf ~/Applications/Splitwire.app
@@ -615,6 +646,16 @@ defaults delete io.github.arpanz.splitwire
 rm -f ~/Library/Logs/Splitwire.log
 warp-cli tunnel endpoint reset   # only if you used the WARP endpoint search
 ```
+
+**Windows:** Settings → turn off **Open at Login**, then **Quit Splitwire** from the tray menu.
+Then in PowerShell:
+
+```powershell
+Remove-Item -Recurse "$env:LOCALAPPDATA\Programs\Splitwire", "$env:APPDATA\Splitwire", "$env:LOCALAPPDATA\Splitwire"
+Remove-Item "$([Environment]::GetFolderPath('Programs'))\Splitwire.lnk"
+```
+
+**Android:** uninstall it like any app (long-press the icon → App info → Uninstall).
 
 ---
 
@@ -633,6 +674,8 @@ Sources/
   Warp.swift      warp-cli wrapper and endpoint search
 vendor/byedpi     ByeDPI, as a git submodule (pinned)
 build.sh          builds the universal, ad-hoc-signed Splitwire.app
+install.sh        the one-line macOS installer (downloads the latest release)
+install.ps1       the one-line Windows installer (CI runs it against each build)
 Info.plist        menu-bar-only app (LSUIElement)
 brand/            the icon: make_icons.py draws the macOS, Windows and README icons from one mark
 windows/          the Windows port, a Cargo workspace

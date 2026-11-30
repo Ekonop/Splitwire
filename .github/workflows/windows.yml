@@ -7,6 +7,7 @@ on:
       - "windows/**"
       - "vendor/**"
       - ".github/workflows/windows.yml"
+      - "install.ps1"
   pull_request:
   workflow_dispatch:
 
@@ -137,6 +138,38 @@ jobs:
             windows/package/Splitwire-windows-x64.zip
             windows/package/Splitwire-windows-x64.zip.sha256
           if-no-files-found: error
+
+      - name: Installer (install.ps1 against the zip; install, update, quit)
+        timeout-minutes: 5
+        run: |
+          $env:SPLITWIRE_ZIP = "$PWD/package/Splitwire-windows-x64.zip"
+          $env:SPLITWIRE_DIR = Join-Path $env:RUNNER_TEMP 'sw-install'
+          $exe = Join-Path $env:SPLITWIRE_DIR 'Splitwire.exe'
+          function Running { @(Get-Process -Name Splitwire -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }) }
+          & ../install.ps1
+          foreach ($f in 'Splitwire.exe', 'ciadpi.exe', 'README-Windows.txt') {
+            if (-not (Test-Path (Join-Path $env:SPLITWIRE_DIR $f))) { throw "missing $f" }
+          }
+          if (-not (Test-Path (Join-Path ([Environment]::GetFolderPath('Programs')) 'Splitwire.lnk'))) { throw 'no Start menu shortcut' }
+          Start-Sleep -Seconds 5
+          $log = Join-Path $env:LOCALAPPDATA 'Splitwire/Splitwire.log'
+          function Quits { @(Select-String -Path $log -SimpleMatch '---- Splitwire quit' -ErrorAction SilentlyContinue).Count }
+          $quitsBefore = Quits
+          $first = Running
+          if ($first.Count -ne 1) { throw "expected one Splitwire after install, got $($first.Count)" }
+          & ../install.ps1   # update: must quit the running copy and start the new one
+          Start-Sleep -Seconds 5
+          $second = Running
+          if ($second.Count -ne 1 -or $second[0].Id -eq $first[0].Id) { throw 'update did not restart Splitwire' }
+          if ((Quits) -le $quitsBefore) { throw 'the old copy did not quit cleanly' }
+          Start-Process -FilePath $exe -ArgumentList '--quit' -Wait
+          Start-Sleep -Seconds 5
+          if ((Running).Count -ne 0) { throw '--quit left Splitwire running' }
+          Start-Process -FilePath $exe -ArgumentList '--quit' -Wait   # nothing running: exits at once
+          Start-Sleep -Seconds 2
+          if ((Running).Count -ne 0) { throw '--quit with nothing running started Splitwire' }
+          Remove-Item (Join-Path ([Environment]::GetFolderPath('Programs')) 'Splitwire.lnk') -ErrorAction SilentlyContinue
+          'installer ok'
 
       # Fork pull requests get no id-token, so provenance is for pushes and manual runs.
       - name: Attest build provenance
