@@ -4,8 +4,10 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.VpnService
+import android.net.NetworkRequest
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
@@ -29,15 +31,14 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.net.URL
-import javax.net.ssl.HttpsURLConnection
-import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLContext
-import javax.net.ssl.SSLPeerUnverifiedException
-import javax.net.ssl.SSLSocket
 import java.net.UnknownHostException
 import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import org.json.JSONObject
 
 /**
@@ -127,8 +128,13 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
 
     // ---- Registration ----------------------------------------------------------------------
 
-    override fun register(): String? = synchronized(opLock) {
-        try {
+    override fun register(overMobileData: Boolean): String? = synchronized(opLock) {
+        if (overMobileData) registerOverMobileData() else registerOn(null)
+    }
+
+    /** Registers with every socket (and DNS lookup) on [net], or the default network if null. */
+    private fun registerOn(net: Network?): String? {
+        return try {
             val keys = KeyPair()
             val body = JSONObject()
                 .put("key", keys.publicKey.toBase64())
@@ -140,7 +146,7 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
                 .put("type", "Android")
                 .put("locale", "en_US")
                 .put("warp_enabled", true)
-            val (code, text) = post("$API_BASE/reg", body.toString())
+            val (code, text) = post("$API_BASE/reg", body.toString(), net)
             if (code !in 200..299) {
                 Log.w(TAG, "Registration HTTP $code: ${excerpt(text, 500)}")
                 return "Cloudflare refused the registration (HTTP $code): ${excerpt(text, 160)}"
@@ -154,7 +160,7 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
             "Cloudflare's registration API didn't answer (blocked?)"
         } catch (e: UnknownHostException) {
             Log.w(TAG, "Registration DNS failed", e)
-            "Couldn't look up ${URL(API_BASE).host} (no internet, or DNS blocked?)"
+            "Couldn't reach Cloudflare (no internet?)"
         } catch (e: IOException) {
             Log.w(TAG, "Registration failed", e)
             "Cloudflare's registration API didn't answer (blocked?): ${e.message ?: e.javaClass.simpleName}"
@@ -167,48 +173,122 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
         }
     }
 
-    private val tls12 by lazy { SSLContext.getInstance("TLSv1.2").apply { init(null, null, null) }.socketFactory }
+    private val tls12 by lazy { SSLContext.getInstance("TLSv1.2").apply { init(null, null, null) } }
 
     /**
      * POSTs [body] to [url]; returns (HTTP code, body), throws IOException (the last attempt's).
-     * Tries every address the API host resolves to, IPv4 first: some networks block one of
-     * Cloudflare's ranges but not the other. The TCP connection goes to the address, while SNI
-     * and the certificate check use the host name.
+     *
+     * The ways a network blocks the API, and what this does about each:
+     * - one of Cloudflare's address ranges blocked: tries every address the host resolves to;
+     * - all of them blocked, or DNS blocked or faked: also tries [API_FALLBACK] addresses, other
+     *   Cloudflare addresses that serve the API too (checked 2026-12-01);
+     * - the name blocked (a reset after the TLS hello): sends the hello split in two
+     *   ([TlsConn]), and only then tries a plain hello, on the resolved addresses. Split comes
+     *   first because a plain hello that gets reset can make the filter block that server for
+     *   a while.
+     * The certificate is checked against the host name whatever the address, so a wrong
+     * address can't pretend to be Cloudflare.
      */
-    private fun post(url: String, body: String): Pair<Int, String> {
+    private fun post(url: String, body: String, net: Network?): Pair<Int, String> {
         val u = URL(url)
-        val addrs = InetAddress.getAllByName(u.host).sortedBy { it is Inet6Address }
+        val resolved = try {
+            (net?.getAllByName(u.host) ?: InetAddress.getAllByName(u.host)).sortedBy { it is Inet6Address }
+        } catch (e: UnknownHostException) {
+            Log.i(TAG, "API DNS failed: $e; trying known addresses")
+            emptyList()
+        }
+        val fallback = API_FALLBACK.map { InetAddress.getByName(it) }.filter { it !in resolved }
+        val start = SystemClock.elapsedRealtime()
+        val deadline = start + REGISTER_BUDGET_MS
+        // The split pass gets part of the budget, so the plain pass always gets a turn (some
+        // middleboxes might drop a fragmented hello and pass a whole one).
+        val splitDeadline = start + SPLIT_BUDGET_MS
         var last: IOException? = null
-        for (addr in addrs) {
+        var refused: Pair<Int, String>? = null
+        var timeoutsInARow = 0
+        for ((addr, split) in (resolved + fallback).map { it to true } + resolved.map { it to false }) {
+            val now = SystemClock.elapsedRealtime()
+            if (now > deadline) break
+            if (split && (now > splitDeadline || timeoutsInARow >= 3)) continue
+            val how = if (split) " (split hello)" else ""
             try {
-                return exchange(u, addr, body)
+                val answer = exchange(u, addr, body, split, net, deadline)
+                timeoutsInARow = 0
+                // An edge address may answer for itself (403, 421, 5xx) without reaching the API.
+                if (answer.first == 403 || answer.first == 421 || answer.first == 429 || answer.first >= 500) {
+                    Log.i(TAG, "API ${addr.hostAddress}$how: HTTP ${answer.first}")
+                    refused = answer
+                    continue
+                }
+                Log.i(TAG, "API answered via ${addr.hostAddress}$how")
+                return answer
             } catch (e: IOException) {
-                Log.i(TAG, "API ${addr.hostAddress}: $e")
+                Log.i(TAG, "API ${addr.hostAddress}$how: $e")
+                if (e is SocketTimeoutException) timeoutsInARow++ else timeoutsInARow = 0
                 last = e
             }
         }
+        refused?.let { return it }
+        if (resolved.isEmpty() && last != null) throw UnknownHostException(u.host)
         throw last ?: IOException("no address for ${u.host}")
     }
 
-    private fun exchange(u: URL, addr: InetAddress, body: String): Pair<Int, String> {
+    private fun exchange(u: URL, addr: InetAddress, body: String, split: Boolean, net: Network?, deadline: Long): Pair<Int, String> {
+        /** [ms], but not past the deadline (at least 1 s, so an attempt can still start). */
+        fun upTo(ms: Int) = minOf(ms.toLong(), deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1_000L).toInt()
         Socket().use { sock ->
-            sock.connect(InetSocketAddress(addr, 443), CONNECT_TIMEOUT_MS)
-            sock.soTimeout = READ_TIMEOUT_MS
-            // TLS 1.2 only, as wgcf/warp-plus do: the API has been reported to refuse other clients' TLS 1.3 hellos.
-            val tls = tls12.createSocket(sock, u.host, 443, true) as SSLSocket
-            tls.sslParameters = tls.sslParameters.apply { serverNames = listOf(SNIHostName(u.host)) }
-            tls.use {
-                it.startHandshake()
-                if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(u.host, it.session)) {
-                    throw SSLPeerUnverifiedException("certificate is not for ${u.host}")
-                }
-                val payload = body.toByteArray()
-                val head = "POST ${u.file} HTTP/1.1\r\nHost: ${u.host}\r\nUser-Agent: $USER_AGENT\r\n" +
-                    "CF-Client-Version: $CLIENT_VERSION\r\nContent-Type: application/json; charset=UTF-8\r\n" +
-                    "Content-Length: ${payload.size}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
-                it.outputStream.apply { write(head.toByteArray()); write(payload); flush() }
-                return parseHttpResponse(it.inputStream.readBytes())
+            net?.bindSocket(sock)
+            sock.connect(InetSocketAddress(addr, 443), upTo(CONNECT_TIMEOUT_MS))
+            sock.soTimeout = upTo(HANDSHAKE_TIMEOUT_MS)
+            val tls = TlsConn(sock, u.host, tls12, split)
+            tls.handshake()
+            sock.soTimeout = upTo(READ_TIMEOUT_MS)
+            val payload = body.toByteArray()
+            val head = "POST ${u.file} HTTP/1.1\r\nHost: ${u.host}\r\nUser-Agent: $USER_AGENT\r\n" +
+                "CF-Client-Version: $CLIENT_VERSION\r\nContent-Type: application/json; charset=UTF-8\r\n" +
+                "Content-Length: ${payload.size}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
+            tls.write(head.toByteArray() + payload)
+            return tls.use { parseHttpResponse(it.readAll()) }
+        }
+    }
+
+    /**
+     * Registers over the phone's mobile data network, even while Wi-Fi is connected, and
+     * releases that network afterwards. Like [registerOn]: null on success, else an error text.
+     */
+    private fun registerOverMobileData(): String? {
+        val cm = app.getSystemService(ConnectivityManager::class.java) ?: return NO_MOBILE_DATA
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        val found = CompletableFuture<Network?>()
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) { found.complete(network) }
+            override fun onUnavailable() { found.complete(null) }
+        }
+        return try {
+            cm.requestNetwork(request, callback, MOBILE_DATA_WAIT_MS)
+            val network = try {
+                found.get(MOBILE_DATA_WAIT_MS + 2_000L, TimeUnit.MILLISECONDS)
+            } catch (e: TimeoutException) {
+                null
             }
+            if (network == null) {
+                Log.i(TAG, "Mobile data not available")
+                NO_MOBILE_DATA
+            } else {
+                Log.i(TAG, "Registering over mobile data")
+                registerOn(network)
+            }
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            NO_MOBILE_DATA
+        } catch (e: Exception) {
+            Log.w(TAG, "Couldn't use mobile data", e)
+            NO_MOBILE_DATA
+        } finally {
+            runCatching { cm.unregisterNetworkCallback(callback) }
         }
     }
 
@@ -485,7 +565,27 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
         const val CLIENT_VERSION = "a-6.30-3596"
         const val USER_AGENT = "okhttp/3.12.1"
         private const val CONNECT_TIMEOUT_MS = 5_000
+        private const val HANDSHAKE_TIMEOUT_MS = 8_000
         private const val READ_TIMEOUT_MS = 15_000
+        /** All registration attempts together stop starting new ones after this. */
+        private const val REGISTER_BUDGET_MS = 75_000L
+        /** Split-hello attempts stop after this, leaving the rest for plain ones. */
+        private const val SPLIT_BUDGET_MS = 40_000L
+        private const val MOBILE_DATA_WAIT_MS = 10_000
+
+        /**
+         * Other Cloudflare addresses that also serve the client API, after the ones DNS gives.
+         * The first two are what api.cloudflareclient.com resolved to on 2026-12-01; the rest
+         * are shared Cloudflare ranges (WARP's own 188.114.96.0/22 among them) that a network
+         * can't block without breaking a large part of the web.
+         */
+        private val API_FALLBACK = listOf(
+            "162.159.143.174", "172.66.3.170",
+            "188.114.96.3", "188.114.97.3", "188.114.98.3", "188.114.99.3",
+            "172.66.0.1", "162.159.140.1",
+        )
+
+        const val NO_MOBILE_DATA = "Mobile data isn't available. Turn it on, or connect to a phone hotspot or another Wi-Fi for a moment, then try again."
 
         private const val POLL_MS = 500L
         /** Per-candidate wait in [findEndpoint]: an open endpoint answers in < 1 s; 8 s covers a retried initiation (every 5 s). */

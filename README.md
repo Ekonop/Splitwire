@@ -33,6 +33,7 @@ macOS app, Android APK, Windows zip.</p>
 ## Contents
 
 - [Why it connects when the WARP app doesn't](#why-it-connects-when-the-warp-app-doesnt)
+- [If setup is blocked: use mobile data once](#if-setup-is-blocked-use-mobile-data-once)
 - [Is this for you?](#is-this-for-you)
 - [Features](#features)
 - [Screenshots](#screenshots)
@@ -73,10 +74,10 @@ can't block them without breaking a large part of the web. Splitwire uses that:
    the network this was built on. Splitwire switches the tunnel to WireGuard.
 3. **It saves what worked.** The endpoint is stored (on macOS and Windows, in WARP's own settings
    via `warp-cli tunnel endpoint set`), so next time WARP connects straight away.
-4. **On Android it also registers itself.** Cloudflare's registration API resolves to several
-   addresses, and on that network one range was blocked. Splitwire tries each address in turn.
-   It also adds the 3 "reserved" bytes Cloudflare expects in every WireGuard packet, which stock
-   WireGuard apps leave out (see [Android](#android)).
+4. **On Android it also registers itself**, and works around a blocked registration API (see
+   [below](#if-setup-is-blocked-use-mobile-data-once)). It also adds the 3 "reserved" bytes
+   Cloudflare expects in every WireGuard packet, which stock WireGuard apps leave out (see
+   [Android](#android)).
 
 Once connected, the firewall sees only encrypted WireGuard packets to a Cloudflare address: no
 site names, no destinations. Sites blocked by name *or* by IP open.
@@ -84,6 +85,36 @@ site names, no destinations. Sites blocked by name *or* by IP open.
 This is not a guaranteed way around every filter. A network that blocks all of Cloudflare's WARP
 addresses, or all UDP, will still stop it. The candidate list is what worked on one campus
 network, and the health check shows you whether it works on yours.
+
+---
+
+## If setup is blocked: use mobile data once
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="brand/mobile-data-dark.png">
+    <img src="brand/mobile-data-light.png" width="520" alt="Wi-Fi can't reach Cloudflare, but mobile data can">
+  </picture>
+</p>
+
+WARP needs a **one-time setup**: a free WARP device is registered with Cloudflare. Some networks
+block that too. **The setup only has to get through once.** After that, WARP works on the
+blocked Wi-Fi as well, because the tunnel uses other addresses (see above).
+
+- **Android:** Splitwire tries hard on its own first. It tries every address of Cloudflare's
+  registration API plus other Cloudflare addresses that also serve it, and sends its TLS hello
+  in two pieces so a filter can't read the name. If setup still fails, the app shows
+  **Set up over mobile data**: one tap does the setup over mobile data while Wi-Fi stays on. No
+  mobile data? Connect to a phone's hotspot or any other Wi-Fi for a moment and tap **Try Again**.
+
+  <p>
+    <img src="docs/screenshots/android-blocked-light.png" width="230" alt="Android: This network blocks WARP's setup, with a Set up over mobile data button">
+    <img src="docs/screenshots/android-blocked-dark.png" width="230" alt="The same screen in dark mode">
+  </p>
+
+- **Mac and Windows:** the WARP app does its own setup when you first open it and accept its
+  terms. If it can't finish on your network, **turn on your phone's hotspot, connect the computer
+  to it, open WARP and accept**, then switch back to the usual Wi-Fi and use Splitwire as normal.
 
 ---
 
@@ -181,7 +212,8 @@ shortcut and excluded apps.
    ```
 
 2. Install Cloudflare's free [WARP app](https://one.one.one.one/), open it once and accept its
-   terms. (Skip this if you only want the bypass.)
+   terms. (Skip this if you only want the bypass. If WARP can't finish its setup, do this step
+   on your phone's hotspot: [why](#if-setup-is-blocked-use-mobile-data-once).)
 3. Click the shield in the menu bar and turn **WARP** on.
 
 ### On Windows
@@ -193,7 +225,8 @@ shortcut and excluded apps.
    ```
 
 2. Install Cloudflare's free [WARP app](https://one.one.one.one/), open it once and accept its
-   terms. (Skip this if you only want the bypass.)
+   terms. (Skip this if you only want the bypass. If WARP can't finish its setup, do this step
+   on your phone's hotspot: [why](#if-setup-is-blocked-use-mobile-data-once).)
 3. Click the shield in the taskbar tray (under **^** if hidden) and turn **WARP** on.
 
 ### On Android
@@ -201,7 +234,8 @@ shortcut and excluded apps.
 1. On your phone, download
    **[Splitwire-android.apk](https://github.com/arpanz/Splitwire/releases/latest/download/Splitwire-android.apk)**
    and open it. If asked, allow your browser to install apps.
-2. Open Splitwire, tap **Agree and turn on**, then **OK**.
+2. Open Splitwire, tap **Agree and turn on**, then **OK**. If it says the network blocks the
+   setup, tap **Set up over mobile data**.
 
 That's it. No WARP app needed on Android.
 
@@ -332,8 +366,13 @@ Android 10 or later.
 
 - **One tap to start.** *Agree and turn on* registers a free WARP device with Cloudflare's
   client API (no account, no WARP app), then turns WARP on. Android asks once whether Splitwire
-  may run a VPN. Registration tries each address the API resolves to, because some networks
-  block one of Cloudflare's ranges but not the other.
+  may run a VPN.
+- **Registration that's hard to block.** It tries every address the API resolves to, then other
+  Cloudflare addresses that serve the API too (useful when DNS is blocked or faked). The TLS
+  hello goes out as two records cut inside the server name, so a name filter can't read it; a
+  plain hello is only tried after that. The certificate is always checked against the real
+  name. If all of that fails, **Set up over mobile data** registers over the phone's mobile data
+  while Wi-Fi stays connected.
 - **One switch** after that, plus the shortcuts below.
 - **Find a working endpoint** tries WARP endpoints (addresses and ports) until one answers,
   then keeps it. `188.114.97.1:854` is tried first.
@@ -694,7 +733,8 @@ windows/          the Windows port, a Cargo workspace
 android/          the Android app (Kotlin, Jetpack Compose), WARP only
   app/src/main/java/io/github/arpanz/splitwire/
     Controller.kt   on/off and WARP jobs, one at a time; the UI state
-    warp/           registration, WireGuard tunnel, endpoint search, the reserved-bytes relay
+    warp/           registration (split TLS hello, fallback addresses, mobile data), WireGuard
+                    tunnel, endpoint search, the reserved-bytes relay
     check/          site checks and host-list parsing
     vpn/ToggleTile.kt  the Quick Settings tile
     ui/             Compose screens, theme, shortcuts

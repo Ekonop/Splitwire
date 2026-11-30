@@ -119,15 +119,15 @@ internal class Controller(private val context: Context) : SplitwireApi {
         _state.update { it.copy(warp = it.warp.copy(termsAccepted = true)) }
     }
 
-    override fun registerWarp() {
+    override fun registerWarp(overMobileData: Boolean) {
         if (!prefs.warpTermsAccepted) {
             setWarp { it.copy(message = "Accept Cloudflare's terms first.") }
             return
         }
-        setWarp { it.copy(busy = "Registering…", message = null) }
+        setWarp { it.copy(busy = if (overMobileData) "Setting up over mobile data…" else "Registering…", message = null) }
         enqueue {
             val w = warp() ?: return@enqueue setWarp { it.copy(busy = null, message = warpLoadError) }
-            val error = w.register()
+            val error = w.register(overMobileData)
             Log.i(TAG, if (error == null) "WARP registered" else "WARP registration failed: $error")
             setWarp { it.copy(busy = null, message = error) }
             refreshWarp()

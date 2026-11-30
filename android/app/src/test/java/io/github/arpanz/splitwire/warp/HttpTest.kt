@@ -26,4 +26,8 @@ class HttpTest {
         assertThrows(IOException::class.java) { parse("SSH-2.0\r\n\r\n") }
         assertThrows(IOException::class.java) { parse("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nff\r\nab") }
     }
+
+    @Test fun truncatedContentLengthIsAnError() {
+        assertThrows(IOException::class.java) { parse("HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n{\"a\":1}") }
+    }
 }

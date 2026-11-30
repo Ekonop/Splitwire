@@ -135,7 +135,7 @@ pub fn connect() -> bool {
 /// The user-facing message for the last refusal, if any (and clears it).
 pub fn take_refusal() -> Option<String> {
     REFUSAL.lock().unwrap_or_else(|e| e.into_inner()).take().map(|why| {
-        format!("WARP said: {why} If you haven't yet, open the Cloudflare WARP app once and accept its terms.")
+        format!("WARP said: {why} If you haven't yet, open the Cloudflare WARP app once and accept its terms. If its setup can't reach Cloudflare on this network, do that once on your phone's hotspot.")
     })
 }
 pub fn disconnect() { cmd(&["disconnect"]); }

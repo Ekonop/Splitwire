@@ -54,7 +54,7 @@ enum Warp {
             case .noEndpoint:
                 return "No endpoint got through. The network seems to block WARP by address; Show Log lists the ones tried."
             case .cli(let why):
-                return "WARP said: \(why) If you haven't yet, open the Cloudflare WARP app once and accept its terms."
+                return "WARP said: \(why) If you haven't yet, open the Cloudflare WARP app once and accept its terms. If its setup can't reach Cloudflare on this network, do that once on your phone's hotspot."
             }
         }
     }

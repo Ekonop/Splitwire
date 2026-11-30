@@ -57,6 +57,7 @@ class MainActivity : ComponentActivity() {
             "check" -> api.checkNow()
             "terms" -> api.acceptWarpTerms()
             "register" -> api.registerWarp()
+            "register-mobile" -> api.registerWarp(overMobileData = true)
             "find" -> api.findWarpEndpoint()
         }
     }

@@ -53,7 +53,7 @@ class FakeApi(preset: String) : SplitwireApi {
 
     override fun acceptWarpTerms() = _state.update { it.copy(warp = it.warp.copy(termsAccepted = true)) }
 
-    override fun registerWarp() {
+    override fun registerWarp(overMobileData: Boolean) {
         scope.launch {
             _state.update { it.copy(warp = it.warp.copy(busy = "Registering with Cloudflare…", message = null)) }
             delay(2000)
@@ -117,6 +117,7 @@ class FakeApi(preset: String) : SplitwireApi {
             return when (preset) {
                 "terms" -> UiState()
                 "setup" -> UiState(warp = WarpState(termsAccepted = true))
+                "blocked" -> UiState(warp = WarpState(termsAccepted = true, message = "Cloudflare's registration API didn't answer (blocked?): connect timed out"))
                 "starting" -> ready.copy(phase = Phase.Starting, busy = true)
                 "on" -> ready.copy(phase = Phase.On, lastCheck = now - 12_000, warp = registeredWarp.copy(handshakeAgeSec = 14),
                     results = Defaults.SITES.map { SiteResult(it, Verdict.PASS, "HTTP 200") })

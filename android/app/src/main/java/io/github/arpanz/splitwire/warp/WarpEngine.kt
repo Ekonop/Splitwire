@@ -13,9 +13,10 @@ interface WarpEngine {
     fun savedEndpoint(): String?
     /**
      * Registers a new WARP device with Cloudflare's client API and saves the result.
-     * Returns null on success, else an error text.
+     * [overMobileData]: over the phone's mobile data even while Wi-Fi is connected (for a
+     * Wi-Fi that blocks the API). Returns null on success, else an error text.
      */
-    fun register(): String?
+    fun register(overMobileData: Boolean = false): String?
     /**
      * Brings the WireGuard tunnel up on [endpoint] (or the saved one, or the first candidate)
      * with [excludedApps] outside the tunnel (this app stays inside, so its checks go through WARP). Waits up to [timeoutSec] for a

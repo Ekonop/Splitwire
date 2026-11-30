@@ -19,7 +19,10 @@ fun parseHttpResponse(raw: ByteArray): Pair<Int, String> {
     }.toMap()
     var body = raw.copyOfRange(split + 4, raw.size)
     if (headers["transfer-encoding"]?.lowercase()?.contains("chunked") == true) body = unchunk(body)
-    else headers["content-length"]?.toIntOrNull()?.let { if (it in 0..body.size) body = body.copyOf(it) }
+    else headers["content-length"]?.toIntOrNull()?.let {
+        if (it > body.size) throw IOException("truncated body (${body.size} of $it bytes)")
+        if (it >= 0) body = body.copyOf(it)
+    }
     return code to String(body, Charsets.UTF_8)
 }
 

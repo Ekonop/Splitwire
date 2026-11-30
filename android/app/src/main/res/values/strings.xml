@@ -55,6 +55,10 @@
     <string name="warp_terms_url" translatable="false">https://www.cloudflare.com/application/terms/</string>
     <string name="warp_agree_turn_on">Agree and turn on</string>
     <string name="warp_setting_up">Setting up…</string>
+    <string name="mobile_data_title">This network blocks WARP\'s setup</string>
+    <string name="mobile_data_body">Setup only has to reach Cloudflare once. Do it over mobile data (Wi-Fi can stay on). After that, WARP works on this Wi-Fi too.</string>
+    <string name="mobile_data_button">Set up over mobile data</string>
+    <string name="mobile_data_picture">Wi-Fi is blocked from Cloudflare; mobile data gets through.</string>
     <string name="warp_connected">Connected</string>
     <string name="warp_connecting">Connecting</string>
     <string name="warp_ready">Ready</string>

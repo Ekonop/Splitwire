@@ -39,6 +39,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -504,6 +508,7 @@ private fun WarpCard(state: UiState, api: SplitwireApi, onSetOn: (Boolean) -> Un
                         }
                         Text(text, style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant)
                         Spacer(Modifier.height(14.dp))
+                        val failed = w.message != null && w.busy == null
                         PillButton(
                             onClick = {
                                 api.acceptWarpTerms()
@@ -511,16 +516,24 @@ private fun WarpCard(state: UiState, api: SplitwireApi, onSetOn: (Boolean) -> Un
                                 api.registerWarp()
                             },
                             enabled = w.busy == null,
+                            primary = !failed,
                         ) {
                             if (w.busy != null) {
                                 CircularProgressIndicator(Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
                                 Spacer(Modifier.width(10.dp))
-                                Text(stringResource(R.string.warp_setting_up), fontWeight = FontWeight.SemiBold)
+                                Text(w.busy, fontWeight = FontWeight.SemiBold)
                             } else {
-                                Text(stringResource(R.string.warp_agree_turn_on), fontWeight = FontWeight.SemiBold)
+                                Text(stringResource(if (failed) R.string.try_again else R.string.warp_agree_turn_on), fontWeight = FontWeight.SemiBold)
                             }
                         }
-                        WarpMessage(w.message)
+                        MobileDataHint(
+                            message = if (failed) w.message else null,
+                            onUseMobileData = {
+                                api.acceptWarpTerms()
+                                turnOnWhenReady = true
+                                api.registerWarp(overMobileData = true)
+                            },
+                        )
                     }
                     else -> {
                         val connected = state.warpConnected
@@ -581,6 +594,45 @@ private fun WarpStatusRow(icon: ImageVector, color: Color, title: String, detail
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
             Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/**
+ * Shown when setup couldn't reach Cloudflare: the network is probably blocking it. Setup only
+ * has to get through once, so it offers to do it over mobile data (Wi-Fi can stay on).
+ */
+@Composable
+private fun MobileDataHint(message: String?, onUseMobileData: () -> Unit) {
+    val c = MaterialTheme.colorScheme
+    AnimatedVisibility(message != null, enter = expandVertically(smooth()) + fadeIn(), exit = shrinkVertically(smooth()) + fadeOut()) {
+        var last by remember { mutableStateOf("") }
+        if (message != null) last = message
+        Column {
+            Spacer(Modifier.height(16.dp))
+            Panel(color = c.surfaceContainerHigh, radius = 24.dp) {
+                Column(Modifier.padding(18.dp)) {
+                    Image(
+                        painterResource(R.drawable.illustration_mobile_data),
+                        contentDescription = stringResource(R.string.mobile_data_picture),
+                        colorFilter = ColorFilter.tint(c.onSurface),
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxWidth().height(96.dp),
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Text(stringResource(R.string.mobile_data_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(6.dp))
+                    Text(stringResource(R.string.mobile_data_body), style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant)
+                    Spacer(Modifier.height(16.dp))
+                    PillButton(onClick = onUseMobileData, modifier = Modifier.fillMaxWidth()) {
+                        Icon(AppIcons.Cellular, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.mobile_data_button), fontWeight = FontWeight.SemiBold)
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Text(last, style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
+                }
+            }
         }
     }
 }

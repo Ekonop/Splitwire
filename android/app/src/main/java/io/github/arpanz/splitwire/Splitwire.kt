@@ -20,8 +20,11 @@ interface SplitwireApi {
     fun setExcludedApps(packages: Set<String>)
     /** User tapped "Accept" on Cloudflare's terms in the WARP card. */
     fun acceptWarpTerms()
-    /** Register a WARP device (needs terms accepted). */
-    fun registerWarp()
+    /**
+     * Register a WARP device (needs terms accepted). [overMobileData]: over mobile data even
+     * while Wi-Fi is connected, for a Wi-Fi that blocks Cloudflare's API.
+     */
+    fun registerWarp(overMobileData: Boolean = false)
     /** Try candidate endpoints until a handshake succeeds; saves the winner. */
     fun findWarpEndpoint()
     /** Called after the user granted VPN permission. */
