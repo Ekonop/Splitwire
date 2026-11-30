@@ -152,7 +152,13 @@ collapse to a summary.
   <img src="docs/screenshots/mac-bypass-light.png" width="260" alt="macOS, WARP not installed, bypass on, light">
 </p>
 
-**Android.** Set up WARP once, then one switch. Settings has the Quick Settings tile, a home-screen
+**Windows** (preview; tray panel, from CI's demo mode).
+
+<p>
+  <img src="docs/screenshots/windows-panel-light.png" width="300" alt="Windows tray panel: WARP off, bypass on, 3 of 6 test sites open">
+</p>
+
+**Android.** One tap to set up, then one switch. Settings has the Quick Settings tile, a home-screen
 shortcut and excluded apps.
 
 <p>
