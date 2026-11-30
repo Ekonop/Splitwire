@@ -4,10 +4,21 @@ Splitwire for Windows
 Splitwire gets sites past firewalls that block by site name (SNI): the kind many campus,
 office and some ISP networks use to block game stores, Discord, Reddit and so on.
 
-It runs ByeDPI (ciadpi.exe) as a proxy on 127.0.0.1 only, points Windows at it with a proxy
-auto-config (PAC) file that fails open, checks every 90 seconds whether the bypass works, and
-can get the Cloudflare WARP client connected on networks that block WARP's usual addresses.
-Everything runs on your PC: no servers, no accounts, no telemetry. It is not a VPN.
+The panel's main switch is Cloudflare WARP (the free Cloudflare WARP app, installed separately):
+it connects WARP, and if WARP's own addresses don't connect within 14 seconds (some networks
+block them) it searches for an endpoint that gets through. All traffic then goes through
+Cloudflare.
+
+Under it is the bypass: ByeDPI (ciadpi.exe) as a proxy on 127.0.0.1 only, with Windows pointed
+at it by a proxy auto-config (PAC) file that fails open. It works with or without WARP.
+
+The test sites (folded away under the two switches) are checked every 90 seconds: through the
+bypass when it is on, otherwise through WARP while it is connected in a mode that carries all
+traffic (not the DNS-only or proxy modes). They are never checked
+directly on the open network: on a filtered network that makes the filter block those servers
+for a while.
+
+Splitwire itself runs on your PC: no servers, no accounts, no telemetry.
 
 More: https://github.com/arpanz/Splitwire
 
@@ -18,7 +29,8 @@ Start
 1. Extract the whole zip to a folder (for example Documents\Splitwire). Keep ciadpi.exe
    next to Splitwire.exe. Don't run it from inside the zip.
 2. Run Splitwire.exe. It lives in the notification area (tray), next to the clock.
-3. Turn it on.
+3. Turn on WARP ("Get Cloudflare WARP" opens its download page if it isn't installed), or the
+   bypass, or both.
 
 No installer and no admin rights: it changes only your own (per-user) proxy settings.
 Needs Windows 10 (1803 or later) or 11, x64, with the WebView2 runtime (built into
@@ -50,8 +62,18 @@ Open at Login    HKCU\Software\Microsoft\Windows\CurrentVersion\Run, value "Spli
 Turning it off and undoing it
 -----------------------------
 
-Turn Off and Quit put your proxy settings back. So does the next start after a crash.
-If Splitwire crashes, Windows goes direct by itself: the PAC address stops answering.
+Turning the bypass off, and quitting, put your proxy settings back (setup script, "Automatically
+detect settings" and any manual proxy, on every connection) and stop ciadpi. So does the next
+start after a crash. If Splitwire crashes, Windows goes direct by itself: the PAC address stops
+answering and ciadpi dies with it.
+
+Turning WARP off disconnects it. WARP never touches the proxy settings, so the two switches can
+be turned off in either order. Quitting leaves a WARP connection that is up as it is (WARP is its
+own app, with its own tray icon); quitting while Splitwire is still connecting WARP disconnects
+it, unless it has just got through.
+
+The endpoint search changes two settings inside the WARP app, which only affect WARP: an
+endpoint override and the WireGuard tunnel protocol. They stay, so WARP keeps connecting.
 
 To undo everything by hand:
 
@@ -66,7 +88,8 @@ To undo everything by hand:
 3. Open at Login off:
    reg delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v Splitwire /f
 4. Remove the folder, %APPDATA%\Splitwire and %LOCALAPPDATA%\Splitwire.
-5. Only if you used the WARP endpoint search:  warp-cli tunnel endpoint reset
+5. Only if you used the WARP endpoint search and want WARP's own defaults back:
+   warp-cli tunnel endpoint reset   (and, for the protocol, warp-cli tunnel protocol set MASQUE)
 
 
 Limits

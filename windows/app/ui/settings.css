@@ -1,69 +1,66 @@
-/* The Settings window: Mica background, a tab bar, Windows 11 Settings-style cards. */
+/* The Settings window: pill tabs, large hairline cards, pill buttons; same theme as the panel. */
 
-html, body { height: 100%; background: var(--bg); overflow: hidden; }
+html, body { height: 100%; overflow: hidden; }
 
 .win { height: 100%; display: flex; flex-direction: column; }
 
-/* ---------- Tabs (SelectorBar) ---------- */
+/* ---------- Tabs: a pill segmented control ---------- */
 
 .tabs {
   display: flex;
   gap: 4px;
-  padding: 12px 20px 0;
+  margin: 16px 20px 0;
+  padding: 4px;
   flex: none;
+  align-self: flex-start;
+  background: var(--card);
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
 }
 .tab {
-  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 8px;
   font: inherit;
-  font-size: 14px;
-  height: 40px;
-  padding: 0 12px;
+  font-size: 13px;
+  font-weight: 600;
+  height: 34px;
+  padding: 0 14px;
   border: 0;
-  border-radius: var(--radius-control);
+  border-radius: 999px;
   background: transparent;
   color: var(--text-2);
+  transition: transform 0.5s var(--spring), background-color 0.2s, color 0.2s;
 }
-.tab:hover { background: var(--subtle-hover); color: var(--text); }
-.tab svg.i { width: 16px; height: 16px; }
-.tab[aria-selected="true"] { color: var(--text); font-weight: 600; }
-.tab[aria-selected="true"]::after {
-  content: "";
-  position: absolute;
-  left: 50%;
-  bottom: 2px;
-  width: 16px;
-  height: 3px;
-  margin-left: -8px;
-  border-radius: 2px;
-  background: var(--accent);
-}
+.tab:hover { color: var(--text); }
+.tab:active { transform: scale(0.96); transition-duration: 0.1s, 0.2s, 0.2s; }
+.tab svg.i { width: 15px; height: 15px; }
+.tab[aria-selected="true"] { background: var(--inverse); color: var(--inverse-text); }
 
 main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.pane { flex: 1; min-height: 0; padding: 12px 20px 20px; display: flex; flex-direction: column; gap: 8px; }
+.pane { flex: 1; min-height: 0; padding: 14px 20px 20px; display: flex; flex-direction: column; gap: 10px; }
 
 /* ---------- Cards ---------- */
 
 .card {
-  background: var(--card);
-  border: 1px solid var(--card-border);
-  border-radius: var(--radius);
-  padding: 14px 16px;
+  padding: 16px 18px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
-html.dark .card { border-color: rgba(0, 0, 0, 0.2); }
 .card-row { display: flex; align-items: center; gap: 12px; }
 .card-row .label { flex: 1; min-width: 0; }
-.title { font-size: 14px; line-height: 20px; }
+.title {
+  font-family: var(--font-display);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
 .caption { font-size: 12px; line-height: 16px; color: var(--text-2); }
-.caption.warn { color: var(--orange); }
-html:not(.dark) .caption.warn { color: #9d5d00; }
+.caption.warn { color: var(--amber); }
 .card-row .caption { margin-top: 2px; }
-.switch-state { font-size: 14px; color: var(--text); min-width: 24px; text-align: right; }
+.switch-state { font-size: 13px; color: var(--text-2); min-width: 24px; text-align: right; }
 
 /* ---------- Radios ---------- */
 
@@ -76,34 +73,34 @@ html:not(.dark) .caption.warn { color: #9d5d00; }
   width: 20px;
   height: 20px;
   border-radius: 50%;
-  border: 1px solid var(--strong-stroke);
-  background: var(--control);
+  border: 1.5px solid var(--text-3);
+  background: transparent;
   display: grid;
   place-items: center;
   flex: none;
+  transition: border-color 0.15s, background-color 0.15s;
 }
 .radio input::after {
   content: "";
-  width: 12px;
-  height: 12px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
-  background: transparent;
-  transition: width 0.12s, height 0.12s;
+  background: var(--inverse-text);
+  transform: scale(0);
+  transition: transform 0.45s var(--spring);
 }
-.radio:hover input:not(:checked) { background: var(--subtle-hover); }
-.radio input:checked { background: var(--accent); border-color: var(--accent); }
-.radio input:checked::after { width: 8px; height: 8px; background: var(--accent-text); }
-html:not(.dark) .radio input:checked::after { background: #fff; }
-.radio:hover input:checked::after { width: 10px; height: 10px; }
-html.kbd .radio input:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
+.radio:hover input:not(:checked) { border-color: var(--text-2); }
+.radio input:checked { background: var(--inverse); border-color: var(--inverse); }
+.radio input:checked::after { transform: scale(1); }
+html.kbd .radio input:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 
 /* ---------- Text areas and action rows ---------- */
 
 #flags { height: 82px; }
 .list-pane textarea { flex: 1; min-height: 0; }
-.info { margin: 0 0 4px; font-size: 13px; line-height: 18px; color: var(--text-2); }
+.info { margin: 0 0 2px; font-size: 13px; line-height: 18px; color: var(--text-2); }
 
-.action-row { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.action-row { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
 .action-row .status {
   flex: 1;
   min-width: 0;

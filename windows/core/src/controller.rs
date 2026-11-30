@@ -9,8 +9,15 @@
 //! treats a death as a failure (shutdown + Phase::Failed).
 //!
 //! Health checks and WARP jobs run on their own threads (never on the worker), and report
-//! back through the shared state. Checks carry a session number: a check that started before
-//! the bypass was restarted, turned off/on, or the site list changed is discarded.
+//! back through the shared state. Checks go through the active path only: the bypass when it
+//! is on, else directly while WARP is connected (so through WARP), else none. Never directly
+//! on the open network: a plain probe of a blocked site makes the filter block that server
+//! for a while. Checks carry a session number: a check that started before the path changed
+//! (the bypass restarted or turned off/on, WARP connected or dropped) or the site list
+//! changed is discarded.
+//!
+//! WARP is polled every 10 s in the background (every 2 s while the panel is open), so the
+//! tray and the check path follow it when it is changed outside Splitwire too.
 //!
 //! The UI never blocks: `send` returns at once; every state change calls `on_change` with a
 //! full `State` snapshot (from whichever thread changed it).
@@ -35,17 +42,41 @@ use crate::{autostart, warp};
 #[serde(tag = "kind", content = "message", rename_all = "lowercase")]
 pub enum Phase { Off, Starting, Stopping, On, Failed(String) }
 
+/// The WARP action running (alongside `WarpState::busy`).
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum WarpJob { Connect, Find, Disconnect }
+
+/// How the test sites are checked.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum CheckPath {
+    /// Through ciadpi's SOCKS port (the bypass is on).
+    Bypass,
+    /// Directly, while WARP is connected: the traffic goes through WARP.
+    Warp,
+}
+
 #[derive(Clone, Debug, Serialize, Default, PartialEq)]
 pub struct WarpState {
     pub installed: bool,
     /// "Connected", "Disconnected", "Connecting"...; None if not answering or not loaded yet.
     pub status: Option<String>,
     pub endpoint: Option<String>,
+    /// WARP's mode ("Warp", "WarpWithDnsOverHttps", "DnsOverHttps", "WarpProxy on port …").
+    pub mode: Option<String>,
+    /// The mode sends all traffic through the tunnel (`warp::full_tunnel`). Only then do the
+    /// test sites get checked through WARP.
+    pub full_tunnel: bool,
     /// False until the first status read finished.
     pub loaded: bool,
-    /// Progress text while a connect / endpoint search runs.
+    /// Progress text while a connect / endpoint search / disconnect runs.
     pub busy: Option<String>,
-    /// Shown in the WARP card after a failed search.
+    /// Which action `busy` is for.
+    pub job: Option<WarpJob>,
+    /// The switch went off during a connect or search, which is stopping (WARP ends off).
+    pub stopping: bool,
+    /// Shown under the WARP card after a failed search.
     pub message: Option<String>,
 }
 
@@ -58,9 +89,10 @@ pub struct State {
     /// An on/off/apply job is queued or running: the switch is disabled with a spinner.
     pub busy: bool,
     pub active_port: Option<u16>,
+    /// Test site results, for `check_path`.
     pub results: Vec<SiteResult>,
-    /// From "Check Now": the same sites without the bypass.
-    pub direct_results: Vec<SiteResult>,
+    /// How the sites are checked now; None when neither the bypass nor WARP is on (no checks).
+    pub check_path: Option<CheckPath>,
     /// Unix seconds of the last finished check.
     pub last_check: Option<u64>,
     pub checking: bool,
@@ -87,14 +119,17 @@ pub enum Command {
     SetOn(bool),
     /// Toggle relative to the current phase (on/starting -> off, else on).
     Toggle,
-    /// Through the bypass and directly.
+    /// Through the active path (the bypass, else WARP); never directly on the open network.
     CheckNow,
     /// Validated with a throwaway ciadpi first; on error sets `flags_error`.
     SaveFlags(String),
     SaveSites(String),
     SaveRouted(String),
     SetOnlyRouted(bool),
+    /// Connect with the saved endpoint override; if there is none or it doesn't connect,
+    /// search for a working endpoint.
     WarpConnect,
+    /// Disconnect; while a connect or search runs, stops it (and WARP ends disconnected).
     WarpDisconnect,
     WarpFind,
     SetLogin(bool),
@@ -106,11 +141,47 @@ pub enum Command {
 // Internals
 
 const CHECK_EVERY_TICKS: u64 = 180; // 90 s of 500 ms ticks
-const WARP_POLL_TICKS: u64 = 4; // 2 s
+const WARP_POLL_TICKS: u64 = 4; // 2 s, while the panel is open
+const WARP_IDLE_POLL_TICKS: u64 = 20; // 10 s otherwise, so the tray stays right
 const TICK: Duration = Duration::from_millis(500);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 const WARP_SEARCH_FAILED: &str =
     "No endpoint got through. The network seems to block WARP by address; the log lists the ones tried.";
+const WARP_DISCONNECT_FAILED: &str = "WARP did not confirm that it disconnected. Check the Cloudflare WARP app.";
+
+/// What a set of check results is valid for. Any change means new results.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Route {
+    /// Through ciadpi on `port`; `warp`: WARP carried ciadpi's traffic.
+    Bypass { port: u16, warp: bool },
+    Warp,
+}
+
+impl Route {
+    fn path(self) -> CheckPath {
+        match self {
+            Route::Bypass { .. } => CheckPath::Bypass,
+            Route::Warp => CheckPath::Warp,
+        }
+    }
+}
+
+/// Connected and not in the middle of one of our own actions (a search connects and
+/// disconnects as it goes).
+/// Only in a full-tunnel mode: in the DNS-only and proxy modes a direct check would go out on
+/// the open network.
+fn warp_connected(w: &WarpState) -> bool {
+    w.busy.is_none() && w.status.as_deref() == Some("Connected") && w.full_tunnel
+}
+
+/// The bypass when it is on; else WARP when it is connected; else no checks.
+fn route_of(s: &State) -> Option<Route> {
+    match (&s.phase, s.active_port) {
+        (Phase::On, Some(port)) => Some(Route::Bypass { port, warp: warp_connected(&s.warp) }),
+        _ if warp_connected(&s.warp) => Some(Route::Warp),
+        _ => None,
+    }
+}
 
 /// Locks, recovering the data if another thread panicked while holding the lock.
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -147,13 +218,38 @@ fn vpn_note() -> Option<String> {
 /// The public state plus what only the controller needs, under one lock.
 struct Model {
     state: State,
-    /// Bumped on every fresh On and on a new site list; checks from an older session are dropped.
+    /// Bumped on every change of the check path and on a new site list; checks from an older
+    /// session are dropped.
     session: u64,
     /// On/off/apply jobs queued or running (drives `state.busy`).
     pending: usize,
     warp_refreshing: bool,
     /// An endpoint read was asked for while a status-only read was running.
     warp_refresh_again: bool,
+    /// The path the current results (and the session) are for.
+    route: Option<Route>,
+}
+
+impl Model {
+    /// Re-derives the check path from the state. On a change, results for the old path are
+    /// dropped and a check in flight becomes stale. Returns true if the path changed.
+    fn retarget(&mut self) -> bool {
+        let now = route_of(&self.state);
+        if now == self.route {
+            return false;
+        }
+        self.route = now;
+        self.session += 1;
+        self.state.results.clear();
+        self.state.last_check = None;
+        self.state.check_path = now.map(Route::path);
+        true
+    }
+
+    /// `retarget`, and whether a check should start now (the path changed to a usable one).
+    fn retarget_kick(&mut self) -> bool {
+        self.retarget() && self.route.is_some()
+    }
 }
 
 enum Job {
@@ -201,6 +297,8 @@ struct Shared {
     dirty: AtomicBool,
     terminating: AtomicBool,
     panel_visible: AtomicBool,
+    /// Asks a running WARP connect/search to stop.
+    warp_stop: AtomicBool,
     /// Serialises Open at Login changes.
     login_lock: Mutex<()>,
 }
@@ -276,81 +374,107 @@ impl Shared {
     }
 
     /// Records what the user wants and queues a job to make it so.
-    fn set_wanted(&self, on: bool) {
+    fn set_wanted(self: &Arc<Self>, on: bool) {
         lock(&self.settings).want_on = on;
-        self.update(|m| {
+        let kick = self.update(|m| {
             m.state.want_on = on;
             if on {
                 m.state.phase = Phase::Starting;
                 m.state.note = None;
-                m.state.results.clear();
             } else {
                 m.state.phase = Phase::Stopping;
             }
+            m.retarget_kick()
         });
         self.enqueue(Job::Reconcile);
+        if kick {
+            self.check();
+        }
     }
 
     // -- Health check --------------------------------------------------------------------
 
-    fn check(self: &Arc<Self>, direct: bool) {
+    /// Checks the test sites on the current path (none: nothing to do).
+    fn check(self: &Arc<Self>) {
         if self.terminating() {
             return;
         }
         let start = {
             let mut m = lock(&self.model);
-            match (m.state.phase == Phase::On, m.state.checking, m.state.active_port) {
-                (true, false, Some(port)) => {
+            match (m.route, m.state.checking) {
+                (Some(route), false) => {
                     m.state.checking = true;
-                    Some((m.session, port))
+                    Some((m.session, route))
                 }
                 _ => None,
             }
         };
-        let Some((session, port)) = start else { return };
+        let Some((session, route)) = start else { return };
         self.notify();
         let sites = lock(&self.settings).sites.clone();
         let pac_url = self.pac.url();
         let sh = self.clone();
         let spawned = std::thread::Builder::new().name("splitwire-check".into()).spawn(move || {
-            let outcome = catch_unwind(AssertUnwindSafe(|| {
-                // Is Windows actually being told to use the proxy? (Fetch the PAC as it would.)
-                let pac_ok = pac::fetch_local(&pac_url).contains(&format!("127.0.0.1:{port}"));
-                let via = probe::probe_all(&sites, Some(port));
-                let dir = if direct { Some(probe::probe_all(&sites, None)) } else { None };
-                (pac_ok, via, dir)
+            let outcome = catch_unwind(AssertUnwindSafe(|| match route {
+                Route::Bypass { port, .. } => {
+                    // Is Windows actually being told to use the proxy? (Fetch the PAC as it would.)
+                    let pac_ok = pac::fetch_local(&pac_url).contains(&format!("127.0.0.1:{port}"));
+                    Some((pac_ok, probe::probe_all(&sites, Some(port))))
+                }
+                // Direct, so only while WARP carries it: the cached status can be seconds old,
+                // and a plain probe on the open network gets blocked servers blocked harder.
+                // Read fresh before and after; a change in between voids the results.
+                Route::Warp => {
+                    if !warp::tunnelling() {
+                        return None;
+                    }
+                    let via = probe::probe_all(&sites, None);
+                    if !warp::tunnelling() {
+                        return None;
+                    }
+                    Some((true, via))
+                }
             }));
-            let (pac_ok, via, dir) = match outcome {
-                Ok(r) => r,
+            let (pac_ok, via) = match outcome {
+                Ok(Some(r)) => r,
+                Ok(None) => {
+                    sh.update(|m| m.state.checking = false);
+                    crate::log!("check skipped: WARP is not connected in a full-tunnel mode");
+                    sh.refresh_warp(true);
+                    return;
+                }
                 Err(p) => {
                     sh.update(|m| m.state.checking = false);
                     crate::log!("error: the check failed: {}", panic_text(&*p));
                     return;
                 }
             };
-            enum Next { Nothing, Kick, RecheckPac, Done(String) }
+            enum Next { Nothing, Kick, RecheckPac(u16), Done(String) }
             let line = via.iter().map(|r| format!("{}={}", r.host, r.verdict.word())).collect::<Vec<_>>().join(" ");
             let next = sh.update(|m| {
                 m.state.checking = false;
-                // A check from an earlier on/off session says nothing about this one.
-                if m.state.phase != Phase::On || m.session != session {
-                    return if m.state.phase == Phase::On && m.state.results.is_empty() { Next::Kick } else { Next::Nothing };
+                // A check from an earlier path or session says nothing about this one.
+                if m.route != Some(route) || m.session != session {
+                    return if m.route.is_some() && m.state.results.is_empty() { Next::Kick } else { Next::Nothing };
                 }
-                if !pac_ok {
-                    return Next::RecheckPac;
+                if let (false, Route::Bypass { port, .. }) = (pac_ok, route) {
+                    return Next::RecheckPac(port);
                 }
                 m.state.results = via;
-                if let Some(d) = dir {
-                    m.state.direct_results = d;
-                }
                 m.state.last_check = now_secs();
                 Next::Done(line)
             });
             match next {
                 Next::Nothing => {}
-                Next::Kick => sh.check(false),
-                Next::RecheckPac => sh.enqueue(Job::PacCheck(port)),
-                Next::Done(line) => crate::log!("check: {line}"),
+                Next::Kick => sh.check(),
+                Next::RecheckPac(port) => sh.enqueue(Job::PacCheck(port)),
+                Next::Done(line) => {
+                    let via = match route {
+                        Route::Bypass { .. } => "bypass",
+                        Route::Warp => "WARP",
+                    };
+                    crate::log!("check via {via}: {line}")
+                }
             }
         });
         if spawned.is_err() {
@@ -415,18 +539,31 @@ impl Shared {
         }
         let sh = self.clone();
         let spawned = std::thread::Builder::new().name("splitwire-warp-status".into()).spawn(move || {
-            let read = catch_unwind(|| (warp::status(), if endpoint { warp::endpoint_override() } else { None }));
-            let again = sh.update(|m| {
+            let read = catch_unwind(|| (warp::status(), if endpoint { Some(warp::settings()) } else { None }));
+            // Only tell the UI when something changed: this runs every few seconds.
+            let (changed, again, kick) = {
+                let mut m = lock(&sh.model);
+                let before = m.state.warp.clone();
                 m.warp_refreshing = false;
-                if let Ok((status, ep)) = read {
+                if let Ok((status, settings)) = read {
                     m.state.warp.status = status;
-                    if endpoint {
+                    if let Some((ep, mode)) = settings {
+                        m.state.warp.full_tunnel = warp::full_tunnel(mode.as_deref());
                         m.state.warp.endpoint = ep;
+                        m.state.warp.mode = mode;
                     }
                 }
                 m.state.warp.loaded = true;
-                std::mem::take(&mut m.warp_refresh_again)
-            });
+                let moved = m.retarget();
+                let kick = moved && m.route.is_some();
+                (moved || m.state.warp != before, std::mem::take(&mut m.warp_refresh_again), kick)
+            };
+            if changed {
+                sh.notify();
+            }
+            if kick {
+                sh.check();
+            }
             if again {
                 sh.refresh_warp(true);
             }
@@ -436,51 +573,134 @@ impl Shared {
         }
     }
 
+    /// WARP may have been installed (or removed) since the last look.
+    fn refresh_installed(self: &Arc<Self>) {
+        let installed = catch_unwind(warp::installed).unwrap_or(false);
+        if lock(&self.model).state.warp.installed == installed {
+            return;
+        }
+        crate::log!("Cloudflare WARP {}", if installed { "found" } else { "is no longer installed" });
+        let kick = self.update(|m| {
+            m.state.warp.installed = installed;
+            m.state.warp.loaded = !installed;
+            if !installed {
+                m.state.warp.status = None;
+                m.state.warp.endpoint = None;
+                m.state.warp.mode = None;
+                m.state.warp.full_tunnel = false;
+            }
+            m.retarget_kick()
+        });
+        if kick {
+            self.check();
+        }
+        self.refresh_warp(true);
+    }
+
     /// Runs a WARP action on its own thread with progress in `warp.busy`; one at a time.
-    fn run_warp(self: &Arc<Self>, start: &str, job: fn(&mut dyn FnMut(String)) -> bool) {
+    /// `failed` is shown if it returns false (and wasn't stopped).
+    fn run_warp(self: &Arc<Self>, kind: WarpJob, start: &str, failed: &'static str, job: WarpJobFn) {
         if self.terminating() {
             return;
         }
         let started = self.update(|m| {
             if !m.state.warp.installed || m.state.warp.busy.is_some() {
-                return false;
+                return None;
             }
+            self.warp_stop.store(false, Ordering::SeqCst);
             m.state.warp.busy = Some(start.to_string());
+            m.state.warp.job = Some(kind);
+            m.state.warp.stopping = false;
             m.state.warp.message = None;
-            true
+            Some(m.retarget_kick())
         });
-        if !started {
-            return;
+        let Some(kick) = started else { return };
+        if kick {
+            self.check();
         }
         let sh = self.clone();
         let spawned = std::thread::Builder::new().name("splitwire-warp".into()).spawn(move || {
             let progress_to = sh.clone();
-            let mut progress = move |text: String| progress_to.update(|m| m.state.warp.busy = Some(text));
-            let ok = match catch_unwind(AssertUnwindSafe(|| job(&mut progress))) {
+            let mut progress = move |text: String| {
+                progress_to.update(|m| {
+                    if !m.state.warp.stopping {
+                        m.state.warp.busy = Some(text);
+                    }
+                })
+            };
+            let stop_on = sh.clone();
+            let stop = move || stop_on.warp_stop.load(Ordering::SeqCst) || stop_on.terminating();
+            let ok = match catch_unwind(AssertUnwindSafe(|| job(&mut progress, &stop))) {
                 Ok(ok) => ok,
                 Err(p) => {
                     crate::log!("error: WARP action failed: {}", panic_text(&*p));
                     false
                 }
             };
-            sh.update(|m| {
+            let stopped = sh.warp_stop.swap(false, Ordering::SeqCst);
+            if stopped {
+                // Whatever it got to, WARP ends off, not trying an address that doesn't answer.
+                let off = catch_unwind(|| warp::disconnect_and_wait(5)).unwrap_or(false);
+                crate::log!("WARP {} stopped; {}", if kind == WarpJob::Find { "endpoint search" } else { "connect" },
+                    if off { "disconnected" } else { "it did not confirm the disconnect" });
+            }
+            // A fresh read, so the check path isn't decided on a status from before the action.
+            let status = catch_unwind(warp::status).ok().flatten();
+            let (kick, late_stop) = sh.update(|m| {
+                // The switch went off after the stop flag was read: disconnect next.
+                let late_stop = !stopped && m.state.warp.stopping;
                 m.state.warp.busy = None;
-                if !ok {
-                    m.state.warp.message = Some(WARP_SEARCH_FAILED.to_string());
+                m.state.warp.job = None;
+                m.state.warp.stopping = false;
+                m.state.warp.status = status;
+                m.state.warp.loaded = true;
+                if !ok && !stopped && !late_stop {
+                    m.state.warp.message = Some(failed.to_string());
                 }
+                (m.retarget_kick(), late_stop)
             });
-            sh.refresh_warp(true);
-            sh.check(false);
+            if kick {
+                sh.check();
+            }
+            if late_stop {
+                sh.run_warp(WarpJob::Disconnect, "Disconnecting…", WARP_DISCONNECT_FAILED, warp_disconnect_job);
+            } else {
+                sh.refresh_warp(true);
+            }
         });
         if spawned.is_err() {
-            self.update(|m| m.state.warp.busy = None);
+            let kick = self.update(|m| {
+                m.state.warp.busy = None;
+                m.state.warp.job = None;
+                m.retarget_kick()
+            });
+            if kick {
+                self.check();
+            }
+        }
+    }
+
+    /// The switch went off: stops a connect/search in progress, else disconnects.
+    fn warp_off(self: &Arc<Self>) {
+        let stopping = self.update(|m| match m.state.warp.job {
+            Some(WarpJob::Connect | WarpJob::Find) => {
+                self.warp_stop.store(true, Ordering::SeqCst);
+                m.state.warp.busy = Some("Stopping…".to_string());
+                m.state.warp.stopping = true;
+                true
+            }
+            _ => false,
+        });
+        if !stopping {
+            self.run_warp(WarpJob::Disconnect, "Disconnecting…", WARP_DISCONNECT_FAILED, warp_disconnect_job);
         }
     }
 
     // -- Timers --------------------------------------------------------------------------
 
-    /// Every 90 s a check (when on); every 2 s a WARP status read while the panel is open.
-    /// After the PC wakes from sleep (the wall clock jumped), a check 8 s later, as on macOS.
+    /// Every 90 s a check (when the bypass or WARP is on); a WARP status read every 10 s, or
+    /// every 2 s while the panel is open. After the PC wakes from sleep (the wall clock
+    /// jumped), a check 8 s later, as on macOS.
     fn ticker(self: Arc<Self>) {
         let mut ticks: u64 = 0;
         let mut last = std::time::SystemTime::now();
@@ -501,41 +721,51 @@ impl Shared {
                 if wake_check_at == Some(ticks) {
                     wake_check_at = None;
                 }
-                self.check(false);
+                self.check();
             }
-            if ticks.is_multiple_of(WARP_POLL_TICKS) && self.panel_visible.load(Ordering::SeqCst) {
+            let idle_poll = ticks.is_multiple_of(WARP_IDLE_POLL_TICKS);
+            if idle_poll {
+                self.refresh_installed();
+            }
+            if idle_poll || (ticks.is_multiple_of(WARP_POLL_TICKS) && self.panel_visible.load(Ordering::SeqCst)) {
                 self.refresh_warp(false);
             }
         }
     }
 }
 
-/// WARP: connect with the current endpoint override; if there is none, or it doesn't
-/// connect within 14 s, search for a working endpoint.
-fn warp_connect_job(progress: &mut dyn FnMut(String)) -> bool {
-    if warp::endpoint_override().is_some() {
-        warp::connect();
-        if warp::wait_connected(14) {
-            crate::log!("WARP connected with the saved endpoint");
-            return true;
-        }
-        crate::log!("WARP did not connect with the saved endpoint; searching");
+/// A WARP action: (progress text, stop asked) -> success.
+type WarpJobFn = fn(&mut dyn FnMut(String), &dyn Fn() -> bool) -> bool;
+
+/// WARP: connect as it is set up (with the saved endpoint override if there is one, else on
+/// WARP's own addresses); if that doesn't connect within 14 s, search for a working endpoint.
+/// Trying WARP's own addresses first means an open network never gets the override.
+fn warp_connect_job(progress: &mut dyn FnMut(String), stop: &dyn Fn() -> bool) -> bool {
+    let saved = warp::endpoint_override();
+    warp::connect();
+    if warp::wait_connected(14, stop) {
+        crate::log!("WARP connected {}", if saved.is_some() { "with the saved endpoint" } else { "on its own addresses" });
+        return true;
     }
-    warp_search(progress)
+    if stop() {
+        return false;
+    }
+    crate::log!("WARP did not connect {}; searching", if saved.is_some() { "with the saved endpoint" } else { "on its own addresses" });
+    warp_search(progress, stop)
 }
 
-fn warp_find_job(progress: &mut dyn FnMut(String)) -> bool {
-    warp_search(progress)
+fn warp_find_job(progress: &mut dyn FnMut(String), stop: &dyn Fn() -> bool) -> bool {
+    warp_search(progress, stop)
 }
 
-fn warp_disconnect_job(_progress: &mut dyn FnMut(String)) -> bool {
-    warp::disconnect();
-    true
+/// Disconnects and waits until WARP says so (asks twice).
+fn warp_disconnect_job(_progress: &mut dyn FnMut(String), _stop: &dyn Fn() -> bool) -> bool {
+    warp::disconnect_and_wait(5)
 }
 
-fn warp_search(progress: &mut dyn FnMut(String)) -> bool {
+fn warp_search(progress: &mut dyn FnMut(String), stop: &dyn Fn() -> bool) -> bool {
     let n = warp::candidates().len().min(16);
-    warp::find_endpoint(n, &mut |i, ep| progress(format!("Trying {ep} ({i} of {n})…"))).is_some()
+    warp::find_endpoint(n, &mut |i, ep| progress(format!("Trying {ep} ({i} of {n})…")), stop).is_some()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -607,6 +837,7 @@ impl Worker {
                 self.sh.update(|m| {
                     m.state.phase = Phase::Failed(msg.clone());
                     m.state.active_port = None;
+                    m.retarget();
                 });
             }
         } else {
@@ -862,35 +1093,30 @@ impl Worker {
         self.publish(Phase::Failed(msg.to_string()), None, false);
     }
 
-    /// Sends the new phase to the UI; starts a check when it's on. `fresh` means ciadpi was
-    /// restarted, so earlier results (and any check in flight) no longer apply.
+    /// Sends the new phase to the UI, and moves the checks to the path that is now active
+    /// (the bypass when on; WARP if it is connected and the bypass went off or failed).
+    /// `fresh` means ciadpi was restarted, so earlier results (and any check in flight) no
+    /// longer apply.
     fn publish(&mut self, phase: Phase, note: Option<String>, fresh: bool) {
         let on = phase == Phase::On;
         let port = if on { Some(self.engine.port()) } else { None };
         let kick = self.sh.update(|m| {
-            if on && (fresh || m.state.phase != Phase::On || m.state.active_port != port) {
-                m.session += 1;
-                m.state.results.clear();
-                m.state.direct_results.clear();
-            }
             let off = phase == Phase::Off;
             m.state.phase = phase;
             m.state.active_port = port;
             if on {
                 m.state.note = note;
-                m.state.results.is_empty()
-            } else {
-                m.state.results.clear();
-                m.state.direct_results.clear();
-                m.state.last_check = None;
-                if off {
-                    m.state.note = None;
-                }
-                false
+            } else if off {
+                m.state.note = None;
             }
+            if fresh {
+                m.route = None; // forces new results below
+            }
+            m.retarget();
+            m.route.is_some() && m.state.results.is_empty()
         });
         if kick {
-            self.sh.check(false);
+            self.sh.check();
         }
     }
 
@@ -995,7 +1221,7 @@ impl Controller {
             busy: false,
             active_port: None,
             results: Vec::new(),
-            direct_results: Vec::new(),
+            check_path: None,
             last_check: None,
             checking: false,
             note: None,
@@ -1016,7 +1242,14 @@ impl Controller {
         let want_on = settings.want_on;
         let (tx, rx) = mpsc::channel();
         let sh = Arc::new(Shared {
-            model: Mutex::new(Model { state, session: 0, pending: 0, warp_refreshing: false, warp_refresh_again: false }),
+            model: Mutex::new(Model {
+                state,
+                session: 0,
+                pending: 0,
+                warp_refreshing: false,
+                warp_refresh_again: false,
+                route: None,
+            }),
             settings: Mutex::new(settings),
             pac,
             ciadpi: ciadpi.clone(),
@@ -1026,6 +1259,7 @@ impl Controller {
             dirty: AtomicBool::new(false),
             terminating: AtomicBool::new(false),
             panel_visible: AtomicBool::new(false),
+            warp_stop: AtomicBool::new(false),
             login_lock: Mutex::new(()),
         });
 
@@ -1065,7 +1299,7 @@ impl Controller {
                 let phase = lock(&sh.model).state.phase.clone();
                 sh.set_wanted(!matches!(phase, Phase::On | Phase::Starting));
             }
-            Command::CheckNow => sh.check(true),
+            Command::CheckNow => sh.check(),
             Command::SaveFlags(text) => {
                 let flags = engine::normalize_flags(&text);
                 sh.update(|m| {
@@ -1082,10 +1316,10 @@ impl Controller {
                     m.state.sites = list;
                     m.session += 1; // a check in flight was for the old list
                     m.state.results.clear();
-                    m.state.direct_results.clear();
+                    m.state.last_check = None;
                 });
                 sh.enqueue(Job::PersistSettings);
-                sh.check(false);
+                sh.check();
             }
             Command::SaveRouted(text) => {
                 let list = probe::parse_hosts(&text);
@@ -1099,26 +1333,15 @@ impl Controller {
                 sh.update(|m| m.state.only_routed = on);
                 sh.enqueue(Job::ApplyRouting);
             }
-            Command::WarpConnect => sh.run_warp("Connecting…", warp_connect_job),
-            Command::WarpDisconnect => sh.run_warp("Disconnecting…", warp_disconnect_job),
-            Command::WarpFind => sh.run_warp("Finding an endpoint…", warp_find_job),
+            Command::WarpConnect => sh.run_warp(WarpJob::Connect, "Connecting…", WARP_SEARCH_FAILED, warp_connect_job),
+            Command::WarpDisconnect => sh.warp_off(),
+            Command::WarpFind => sh.run_warp(WarpJob::Find, "Finding an endpoint…", WARP_SEARCH_FAILED, warp_find_job),
             Command::SetLogin(on) => sh.set_login(on),
             Command::PanelVisible(visible) => {
                 sh.panel_visible.store(visible, Ordering::SeqCst);
                 sh.refresh_login();
                 if visible {
-                    // WARP may have been installed since launch.
-                    let installed = warp::installed();
-                    sh.update(|m| {
-                        if m.state.warp.installed != installed {
-                            m.state.warp.installed = installed;
-                            m.state.warp.loaded = !installed;
-                            if !installed {
-                                m.state.warp.status = None;
-                                m.state.warp.endpoint = None;
-                            }
-                        }
-                    });
+                    sh.refresh_installed();
                     sh.refresh_warp(true);
                 }
             }
@@ -1136,6 +1359,8 @@ impl Controller {
         if *done {
             return;
         }
+        // Before `terminating`, which makes a running WARP job give up and clear its `job`.
+        let warp_job = lock(&self.sh.model).state.warp.job;
         self.sh.terminating.store(true, Ordering::SeqCst);
         let (tx, rx) = mpsc::channel();
         let finished = self.sh.jobs.send(Job::Shutdown(tx)).is_ok() && rx.recv_timeout(SHUTDOWN_TIMEOUT).is_ok();
@@ -1145,6 +1370,16 @@ impl Controller {
             }
         } else {
             crate::log!("error: shutdown did not finish within {} s", SHUTDOWN_TIMEOUT.as_secs());
+        }
+        // A WARP connect or search of ours dies with the process, possibly with WARP set to
+        // an endpoint that doesn't answer and stuck at "Connecting": leave it disconnected
+        // unless it got through. A connection that is up stays up (WARP is its own app, with
+        // its own tray icon).
+        if matches!(warp_job, Some(WarpJob::Connect | WarpJob::Find))
+            && catch_unwind(warp::status).ok().flatten().as_deref() != Some("Connected")
+        {
+            crate::log!("quitting during a WARP connect: disconnecting WARP");
+            let _ = catch_unwind(warp::disconnect);
         }
         *done = true;
     }
@@ -1183,6 +1418,95 @@ mod tests {
         assert_eq!(routing(&s), vec!["a.com".to_string()]);
         assert_eq!(conn_name(&None), "LAN");
         assert_eq!(conn_name(&Some("Work VPN".into())), "Work VPN");
+    }
+
+    fn test_state() -> State {
+        State {
+            phase: Phase::Off,
+            want_on: false,
+            busy: false,
+            active_port: None,
+            results: Vec::new(),
+            check_path: None,
+            last_check: None,
+            checking: false,
+            note: None,
+            warp: WarpState {
+                installed: true,
+                loaded: true,
+                status: Some("Disconnected".into()),
+                full_tunnel: true,
+                ..WarpState::default()
+            },
+            flags: String::new(),
+            default_flags: String::new(),
+            sites: Vec::new(),
+            default_sites: Vec::new(),
+            routed: Vec::new(),
+            default_routed: Vec::new(),
+            only_routed: false,
+            validating_flags: false,
+            flags_error: None,
+            login_enabled: false,
+            login_message: None,
+            log_path: String::new(),
+        }
+    }
+
+    /// Bypass first, then WARP (only while connected and not mid-action), else no checks.
+    #[test]
+    fn check_path_follows_bypass_then_warp() {
+        let mut s = test_state();
+        assert_eq!(route_of(&s), None);
+        s.warp.status = Some("Connecting".into());
+        assert_eq!(route_of(&s), None);
+        s.warp.status = Some("Connected".into());
+        assert_eq!(route_of(&s), Some(Route::Warp));
+        s.warp.busy = Some("Trying 188.114.97.1:854 (1 of 16)…".into());
+        assert_eq!(route_of(&s), None, "a search connects and disconnects as it goes");
+        s.warp.busy = None;
+        s.warp.full_tunnel = false;
+        assert_eq!(route_of(&s), None, "DNS-only or proxy mode: a direct check would go out unprotected");
+        s.warp.full_tunnel = true;
+        s.phase = Phase::Starting;
+        assert_eq!(route_of(&s), Some(Route::Warp));
+        s.phase = Phase::On;
+        s.active_port = Some(1080);
+        assert_eq!(route_of(&s), Some(Route::Bypass { port: 1080, warp: true }));
+        s.warp.status = Some("Disconnected".into());
+        assert_eq!(route_of(&s), Some(Route::Bypass { port: 1080, warp: false }));
+        s.phase = Phase::Failed("x".into());
+        s.active_port = None;
+        assert_eq!(route_of(&s), None);
+        s.warp.installed = false;
+        s.warp.status = None;
+        assert_eq!(route_of(&s), None);
+    }
+
+    /// A path change drops the old results and bumps the session; no change keeps them.
+    #[test]
+    fn retarget_drops_results_on_a_new_path() {
+        let mut m = Model { state: test_state(), session: 0, pending: 0, warp_refreshing: false, warp_refresh_again: false, route: None };
+        assert!(!m.retarget());
+        m.state.warp.status = Some("Connected".into());
+        assert!(m.retarget_kick());
+        assert_eq!((m.session, m.state.check_path), (1, Some(CheckPath::Warp)));
+        m.state.results = vec![SiteResult { host: "a.com".into(), verdict: probe::Verdict::Pass, detail: "HTTP 200".into() }];
+        m.state.last_check = Some(1);
+        assert!(!m.retarget());
+        assert_eq!(m.state.results.len(), 1);
+        m.state.phase = Phase::On;
+        m.state.active_port = Some(1080);
+        assert!(m.retarget_kick());
+        assert_eq!((m.session, m.state.check_path, m.state.results.len(), m.state.last_check), (2, Some(CheckPath::Bypass), 0, None));
+        m.state.phase = Phase::Off;
+        m.state.active_port = None;
+        m.state.warp.status = Some("Disconnected".into());
+        assert!(m.retarget());
+        assert!(!m.retarget_kick());
+        assert_eq!(m.state.check_path, None);
+        assert_eq!(serde_json::to_string(&CheckPath::Warp).unwrap(), r#""warp""#);
+        assert_eq!(serde_json::to_string(&WarpJob::Find).unwrap(), r#""find""#);
     }
 
     #[test]

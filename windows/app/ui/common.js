@@ -73,9 +73,11 @@ const ICON = {
   gear: svg(`<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>`, "i", 'stroke-width="1.5"'),
   doc: svg(`<path d="M14 2.8H6.8a1.8 1.8 0 0 0-1.8 1.8v14.8a1.8 1.8 0 0 0 1.8 1.8h10.4a1.8 1.8 0 0 0 1.8-1.8V7.8Z"/><path d="M13.8 2.8v5.2H19M8.8 13h6.4M8.8 16.6h6.4"/>`),
   power: svg(`<path d="M17.7 6.6a8 8 0 1 1-11.4 0"/><path d="M12 2.8V12"/>`),
+  chevron: svg(`<path d="M6.5 9.5l5.5 5.5 5.5-5.5"/>`, "i", 'stroke-width="2"'),
+  arrowUpRight: svg(`<path d="M8 16L16 8M9.5 8H16v6.5"/>`, "i", 'stroke-width="2"'),
 
   cloud: svg(`<path d="${CLOUD}"/>`),
-  cloudCheck: svg(`<path d="${CLOUD}" fill="currentColor"/><path d="M9.3 14.1l1.9 1.9 3.6-3.8" stroke="var(--badge-glyph)" stroke-width="1.9"/>`),
+  cloudCheck: svg(`<path d="${CLOUD}" fill="currentColor"/><path d="M9.3 14.1l1.9 1.9 3.6-3.8" stroke="var(--card)" stroke-width="1.9"/>`),
   cloudUp: svg(`<path d="${CLOUD}"/><path d="M12 16.8v-4.6M9.9 14.2l2.1-2.1 2.1 2.1"/>`),
   cloudSlash: svg(`<path d="${CLOUD}"/><path d="M3.5 4.5l17 16"/>`),
   cloudBang: svg(`<path d="${CLOUD}"/><path d="M12 11.6v2.9"/><circle cx="12" cy="16.4" r=".6" fill="currentColor"/>`),

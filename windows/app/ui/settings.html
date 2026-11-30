@@ -43,19 +43,19 @@
           <div class="action-row">
             <div class="status" id="flags-status"></div>
             <button class="btn" id="flags-default">Default</button>
-            <button class="btn accent" id="flags-apply" title="Apply (Ctrl+S)">Apply</button>
+            <button class="btn primary" id="flags-apply" title="Apply (Ctrl+S)">Apply</button>
           </div>
         </div>
       </section>
 
       <section class="pane list-pane" id="pane-sites" role="tabpanel" hidden>
-        <p class="info">Checked through the bypass every 90 seconds. Use sites that are blocked on this network. One per line.</p>
+        <p class="info">Checked every 90 seconds through the bypass when it is on, otherwise through WARP while it is connected. Never checked directly on the open network. Use sites that are blocked on this network. One per line.</p>
         <textarea id="sites-text"></textarea>
         <div class="action-row">
           <div class="status count" id="sites-count"></div>
           <button class="btn" id="sites-defaults">Restore Defaults</button>
           <button class="btn" id="sites-revert">Revert</button>
-          <button class="btn accent" id="sites-save" title="Save (Ctrl+S)">Save</button>
+          <button class="btn primary" id="sites-save" title="Save (Ctrl+S)">Save</button>
         </div>
       </section>
 
@@ -66,7 +66,7 @@
           <div class="status count" id="routed-count"></div>
           <button class="btn" id="routed-defaults">Restore Defaults</button>
           <button class="btn" id="routed-revert">Revert</button>
-          <button class="btn accent" id="routed-save" title="Save (Ctrl+S)">Save</button>
+          <button class="btn primary" id="routed-save" title="Save (Ctrl+S)">Save</button>
         </div>
       </section>
     </main>

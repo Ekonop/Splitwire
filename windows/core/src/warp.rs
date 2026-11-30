@@ -81,15 +81,65 @@ pub fn endpoint_override() -> Option<String> {
     parse_endpoint(&cmd(&["settings"]).1)
 }
 
+/// The "Mode:" of `warp-cli settings`: "Warp", "WarpWithDnsOverHttps", "DnsOverHttps",
+/// "WarpProxy on port 40000", "TunnelOnly"...
+fn parse_mode(out: &str) -> Option<String> {
+    let line = out.lines().find(|l| l.contains("Mode:") && !l.contains("mode:"))?;
+    let value = line.split("Mode:").nth(1)?.trim();
+    if value.is_empty() { None } else { Some(value.to_string()) }
+}
+
+/// Endpoint override and mode, from one `warp-cli settings`.
+pub fn settings() -> (Option<String>, Option<String>) {
+    let out = cmd(&["settings"]).1;
+    (parse_endpoint(&out), parse_mode(&out))
+}
+
+/// True for the modes that carry all of this PC's traffic through the tunnel. Not the
+/// DNS-only modes (DnsOverHttps, DnsOverTls) or local proxy mode (WarpProxy), where an app
+/// that ignores the proxy (curl) still goes out on the open network. Unknown: false.
+pub fn full_tunnel(mode: Option<&str>) -> bool {
+    match mode {
+        Some(m) => (m.starts_with("Warp") && !m.starts_with("WarpProxy")) || m.starts_with("TunnelOnly"),
+        None => false,
+    }
+}
+
+/// Fresh: connected and in a full-tunnel mode, so a direct request goes through WARP.
+pub fn tunnelling() -> bool {
+    status().as_deref() == Some("Connected") && full_tunnel(settings().1.as_deref())
+}
+
 pub fn connect() { cmd(&["connect"]); }
 pub fn disconnect() { cmd(&["disconnect"]); }
 
-/// Waits up to `seconds` for "Connected".
-pub fn wait_connected(seconds: u32) -> bool {
+/// Waits up to `seconds` for "Connected"; gives up early (false) once `stop()` is true.
+pub fn wait_connected(seconds: u32, stop: &dyn Fn() -> bool) -> bool {
     for _ in 0..seconds.saturating_mul(2) {
+        if stop() {
+            return false;
+        }
         std::thread::sleep(Duration::from_millis(500));
         if status().as_deref() == Some("Connected") {
             return true;
+        }
+    }
+    false
+}
+
+/// Disconnects and waits up to `seconds` for WARP to say so; asks once more if it doesn't.
+/// True once it reads "Disconnected" (or WARP isn't answering at all).
+pub fn disconnect_and_wait(seconds: u32) -> bool {
+    for attempt in 0..2 {
+        disconnect();
+        for _ in 0..seconds.saturating_mul(2) {
+            match status().as_deref() {
+                Some("Disconnected") | None => return true,
+                _ => std::thread::sleep(Duration::from_millis(500)),
+            }
+        }
+        if attempt == 0 {
+            crate::log!("WARP still not disconnected after {seconds} s; asking again");
         }
     }
     false
@@ -112,15 +162,21 @@ pub fn candidates() -> Vec<String> {
 }
 
 /// Tries candidates over WireGuard until one connects; leaves WARP connected on it. If none
-/// does, removes the override and disconnects. `progress(i, endpoint)` before each try.
-pub fn find_endpoint(max_tries: usize, progress: &mut dyn FnMut(usize, &str)) -> Option<String> {
+/// does (or `stop()` turns true), removes the override and disconnects, so WARP is never left
+/// trying an address that doesn't answer. `progress(i, endpoint)` before each try.
+/// The tunnel protocol stays WireGuard (the endpoints tried are WireGuard ones).
+pub fn find_endpoint(max_tries: usize, progress: &mut dyn FnMut(usize, &str), stop: &dyn Fn() -> bool) -> Option<String> {
     cmd(&["tunnel", "protocol", "set", "WireGuard"]);
     for (i, ep) in candidates().iter().take(max_tries).enumerate() {
+        if stop() {
+            crate::log!("WARP endpoint search stopped");
+            break;
+        }
         progress(i + 1, ep);
         cmd(&["disconnect"]);
         cmd(&["tunnel", "endpoint", "set", ep]);
         cmd(&["connect"]);
-        if wait_connected(14) {
+        if wait_connected(14, stop) {
             crate::log!("WARP connected via {ep}");
             return Some(ep.clone());
         }
@@ -162,5 +218,20 @@ mod tests {
         assert_eq!(parse_endpoint(out).as_deref(), Some("188.114.97.1:854"));
         assert_eq!(parse_endpoint("Mode: Warp\n"), None);
         assert_eq!(parse_endpoint("Override WARP endpoint:   \n"), None);
+    }
+
+    #[test]
+    fn parses_mode() {
+        let out = "Merged settings:\n(user set)\tOverride WARP endpoint: 188.114.97.1:854\n(default)\tMode: WarpWithDnsOverHttps\n";
+        assert_eq!(parse_mode(out).as_deref(), Some("WarpWithDnsOverHttps"));
+        assert_eq!(parse_mode("Mode: Warp\n").as_deref(), Some("Warp"));
+        assert_eq!(parse_mode("Nothing here\n"), None);
+        for m in ["Warp", "WarpWithDnsOverHttps", "WarpWithDnsOverTls", "TunnelOnly"] {
+            assert!(full_tunnel(Some(m)), "{m}");
+        }
+        for m in ["DnsOverHttps", "DnsOverTls", "WarpProxy on port 40000"] {
+            assert!(!full_tunnel(Some(m)), "{m}");
+        }
+        assert!(!full_tunnel(None));
     }
 }

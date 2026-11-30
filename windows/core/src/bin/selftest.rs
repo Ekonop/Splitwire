@@ -14,10 +14,20 @@
 //!   d) a site opens through ciadpi; the PAC is served with the SOCKS port and a DIRECT fallback
 //!   e) fail-open: ciadpi stopped, then the PAC URL dead, apps that use the system proxy still work
 //!   f) restore every snapshot, read back, compare
-//!   g) the Controller turns on and off, and leaves the LAN settings as they were
+//!   g) the Controller turns on and off, and leaves every connection as it was, ciadpi's port
+//!      free and no owned.json
+//!   h) crash: a Splitwire killed while on (a child run of this binary, killed with
+//!      TerminateProcess) leaves its PAC set but dead and ciadpi gone; the next start puts
+//!      every connection back and removes owned.json
+//!
+//! "Put back" means every per-connection option (flags incl. auto-detect, manual proxy
+//! server, bypass list, setup script URL) reads back equal to the snapshot, in the form
+//! `proxy::restore` promises (see `expected_after_restore`).
 
 use std::fmt::Display;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -35,6 +45,9 @@ const PROXY_TYPE_PROXY: u32 = 2;
 const PROXY_TYPE_AUTO_PROXY_URL: u32 = 4;
 const PROXY_TYPE_AUTO_DETECT: u32 = 8;
 
+/// `splitwire-selftest --crash-child <ciadpi>`: step h's child run (turns on, then waits to be killed).
+const CRASH_CHILD: &str = "--crash-child";
+
 const TEST_HOST: &str = "example.com";
 const TEST_URL: &str = "https://example.com/";
 
@@ -42,6 +55,10 @@ type Step = Result<(), String>;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.len() == 3 && args[1] == CRASH_CHILD && cfg!(windows) {
+        // Uses the parent's scratch %APPDATA% / %LOCALAPPDATA% (inherited).
+        std::process::exit(crash_child(Path::new(&args[2])));
+    }
     if args.len() != 2 {
         eprintln!("usage: splitwire-selftest <path-to-ciadpi.exe>");
         std::process::exit(2);
@@ -113,7 +130,8 @@ fn run(ciadpi: &Path, scratch: &Path) -> Step {
 
     step_f_restore(&snapshots)?;
     // Our ciadpi must be gone first: Controller::start kills ciadpi processes with this path.
-    step_g_controller(ciadpi, scratch, &lan_before)
+    step_g_controller(ciadpi, scratch, &snapshots)?;
+    step_h_crash(ciadpi, &snapshots)
 }
 
 fn steps_c_to_e(engine: &mut Engine, lan_before: &ConnSettings) -> Step {
@@ -338,7 +356,7 @@ fn step_f_restore(snapshots: &[ConnSettings]) -> Step {
 
 // g) ----------------------------------------------------------------------------------------
 
-fn step_g_controller(ciadpi: &Path, scratch: &Path, lan_before: &ConnSettings) -> Step {
+fn step_g_controller(ciadpi: &Path, scratch: &Path, snapshots: &[ConnSettings]) -> Step {
     section("g) Controller: on, off, shutdown");
     // Otherwise the controller would read and write the real settings and owned.json.
     let data = settings::data_dir();
@@ -356,18 +374,17 @@ fn step_g_controller(ciadpi: &Path, scratch: &Path, lan_before: &ConnSettings) -
         }
     };
     let ctl = Controller::start(ciadpi.to_path_buf(), Box::new(on_change));
-    let result = controller_on_off(&ctl, lan_before);
+    let result = controller_on_off(&ctl, snapshots);
     let t = Instant::now();
     ctl.shutdown();
     info("shutdown()", format!("{} ms", t.elapsed().as_millis()));
     result?;
 
     check(settings::load_owned().is_empty(), "no snapshot left in owned.json", settings::data_dir().display())?;
-    let lan = proxy::get(None)?;
-    check(lan == expected_after_restore(lan_before), "LAN after shutdown equals the snapshot", describe(&lan))
+    all_restored(snapshots, "after shutdown")
 }
 
-fn controller_on_off(ctl: &Controller, lan_before: &ConnSettings) -> Step {
+fn controller_on_off(ctl: &Controller, snapshots: &[ConnSettings]) -> Step {
     let limit = Duration::from_secs(15);
 
     ctl.send(Command::SetOn(true));
@@ -386,8 +403,97 @@ fn controller_on_off(ctl: &Controller, lan_before: &ConnSettings) -> Step {
     let (s, ms) = wait_for(ctl, limit, |s| !s.busy && matches!(s.phase, Phase::Off | Phase::Failed(_)));
     check(s.phase == Phase::Off, "SetOn(false) -> Off", format!("{:?} after {ms} ms", s.phase))?;
     check(!s.want_on, "want_on false", s.want_on)?;
+    check(wait_until(Duration::from_secs(5), || !engine::port_listening(port)), "ciadpi stopped, port released", port)?;
+    check(settings::load_owned().is_empty(), "no snapshot left in owned.json after off", settings::data_dir().display())?;
+    all_restored(snapshots, "after off")
+}
+
+/// Every connection reads back as its snapshot (all four per-connection options).
+fn all_restored(snapshots: &[ConnSettings], when: &str) -> Step {
+    for snap in snapshots {
+        let now = proxy::get(snap.connection.as_deref())?;
+        let want = expected_after_restore(snap);
+        check(now == want, &format!("{} {when} equals the snapshot", conn_name(snap.connection.as_deref())), format!("{}  (want {})", describe(&now), describe(&want)))?;
+    }
+    Ok(())
+}
+
+// h) ----------------------------------------------------------------------------------------
+
+fn step_h_crash(ciadpi: &Path, snapshots: &[ConnSettings]) -> Step {
+    section("h) crash while on, then the next start");
+    let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+    let mut child = std::process::Command::new(exe)
+        .arg(CRASH_CHILD)
+        .arg(ciadpi)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .map_err(|e| format!("could not start the crash child: {e}"))?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let Some(out) = child.stdout.take() {
+        std::thread::spawn(move || {
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                println!("        child: {line}");
+                if let Some(port) = line.strip_prefix("READY ").and_then(|p| p.trim().parse::<u16>().ok()) {
+                    let _ = tx.send(port);
+                }
+            }
+        });
+    }
+    let ready = rx.recv_timeout(Duration::from_secs(40));
+    // TerminateProcess: no shutdown, no destructors, as in a crash or `taskkill /f`.
+    let _ = child.kill();
+    let _ = child.wait();
+    let port = ready.map_err(|_| "the crash child did not turn on within 40 s".to_string())?;
+    pass("child on, then killed", format!("its ciadpi was on port {port}"));
+
+    // What a crash leaves behind.
+    check(!settings::load_owned().is_empty(), "owned.json left with the snapshot", settings::data_dir().display())?;
     let lan = proxy::get(None)?;
-    check(lan == expected_after_restore(lan_before), "LAN equals the snapshot", describe(&lan))
+    let url = lan.autoconfig_url.clone().filter(|u| proxy::is_ours(Some(u)));
+    check(url.is_some(), "LAN still points at the crashed Splitwire's PAC", describe(&lan))?;
+    check(probe::fetch(url.as_deref().unwrap_or_default()).is_empty(), "that PAC URL is dead (Windows goes direct)", url.unwrap_or_default())?;
+    check(wait_until(Duration::from_secs(5), || !engine::port_listening(port)), "ciadpi died with it (kill-on-close job)", port)?;
+
+    // The next start, with the bypass left off so the recovery alone is tested.
+    let mut s = settings::Settings::load();
+    info("want_on saved by the child", s.want_on);
+    s.want_on = false;
+    s.save().map_err(|e| format!("could not save the settings: {e}"))?;
+    let ctl = Controller::start(ciadpi.to_path_buf(), Box::new(|_s: &State| {}));
+    let result = (|| {
+        let cleaned = wait_until(Duration::from_secs(15), || settings::load_owned().is_empty());
+        check(cleaned, "next start: owned.json removed", settings::data_dir().display())?;
+        all_restored(snapshots, "after recovery")
+    })();
+    ctl.shutdown();
+    result?;
+    all_restored(snapshots, "after the recovering run quit")
+}
+
+/// Step h's child: on, prints `READY <port>`, then waits to be killed. Exit 1 if it can't.
+fn crash_child(ciadpi: &Path) -> i32 {
+    splitwire_core::log::init();
+    let ctl = Controller::start(ciadpi.to_path_buf(), Box::new(|_s: &State| {}));
+    ctl.send(Command::SetOn(true));
+    let (s, ms) = wait_for(&ctl, Duration::from_secs(20), |s| !s.busy && matches!(s.phase, Phase::On | Phase::Failed(_)));
+    match (s.phase, s.active_port) {
+        (Phase::On, Some(port)) => {
+            println!("READY {port}");
+            let _ = std::io::stdout().flush();
+            // Never returns: Controller's Drop would put everything back.
+            loop {
+                sleep(Duration::from_secs(60));
+            }
+        }
+        (phase, _) => {
+            println!("did not turn on after {ms} ms: {phase:?}");
+            ctl.shutdown();
+            1
+        }
+    }
 }
 
 fn wait_for(ctl: &Controller, limit: Duration, done: impl Fn(&State) -> bool) -> (State, u128) {

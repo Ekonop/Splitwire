@@ -9,33 +9,69 @@
 </head>
 <body>
   <div id="root">
-    <header class="head">
-      <div class="badge" id="badge"></div>
-      <div class="titles">
-        <div class="headline" id="headline">Bypass is off</div>
-        <div class="subline" id="subline">Traffic goes direct.</div>
+    <!-- Cloudflare WARP: the main switch. -->
+    <section class="card hero" id="hero">
+      <div class="hero-top">
+        <div class="orb" id="orb" aria-hidden="true">
+          <span class="orb-glow"></span>
+          <svg class="orb-arc" viewBox="0 0 60 60"><circle cx="30" cy="30" r="28"/></svg>
+          <span class="orb-glyph" id="orb-glyph"></span>
+        </div>
+        <span class="eyebrow">Cloudflare WARP</span>
+        <button class="switch" id="warp-switch" role="switch" aria-checked="false" aria-label="Cloudflare WARP"
+                title="Turn WARP on or off (Ctrl+T)"></button>
       </div>
-      <span id="busy" hidden></span>
-      <button class="switch" id="switch" role="switch" aria-checked="false" aria-label="Bypass"
-              title="Turn the bypass on or off (Ctrl+T)"></button>
-    </header>
-
-    <div id="banners"></div>
-
-    <section class="block" id="sites">
-      <div class="section-head">
-        <span class="section-title">Test sites</span>
-        <span class="trailing">
-          <span class="ago" id="ago"></span>
-          <span id="check-busy" hidden></span>
-          <button class="icon-btn" id="refresh" title="Check now, also without the bypass (Ctrl+R)" aria-label="Check now"></button>
-        </span>
+      <h1 class="headline swapper" id="headline" aria-live="polite"></h1>
+      <div class="subline swapper" id="subline"></div>
+      <button class="btn primary get-warp" id="get-warp" data-action="get-warp" hidden></button>
+      <div class="hero-foot" id="hero-foot" hidden>
+        <div class="foot-row">
+          <div class="endpoint">
+            <div class="endpoint-label">Endpoint</div>
+            <div class="endpoint-value" id="endpoint"></div>
+          </div>
+          <button class="btn small" data-action="warp-find" id="warp-find"
+                  title="Tries WARP endpoints over WireGuard until one connects. Can take a few minutes.">Find a working endpoint</button>
+        </div>
+        <div class="endpoint-note" id="endpoint-note"></div>
       </div>
-      <div class="site-list" id="site-list"></div>
-      <div class="hint" id="hint" hidden>Turn the bypass on to check which of these open.</div>
+      <div id="warp-banner"></div>
     </section>
 
-    <section class="block" id="warp" hidden></section>
+    <!-- ByeDPI: the SNI bypass, secondary. -->
+    <section class="card bypass" id="bypass">
+      <div class="bypass-row">
+        <span class="dot" id="bypass-dot"></span>
+        <div class="bypass-text">
+          <div class="card-title">Bypass (ByeDPI)</div>
+          <div class="card-line swapper" id="bypass-line"></div>
+        </div>
+        <span id="busy" hidden></span>
+        <button class="switch small" id="bypass-switch" role="switch" aria-checked="false" aria-label="Bypass (ByeDPI)"
+                title="Turn the bypass on or off (Ctrl+B)"></button>
+      </div>
+      <div id="banners"></div>
+    </section>
+
+    <!-- Test sites: collapsed by default. -->
+    <section class="card sites" id="sites">
+      <button class="sites-head" id="sites-head" aria-expanded="false" aria-controls="sites-body">
+        <span class="card-title">Test sites</span>
+        <span class="chip" id="summary"></span>
+        <span class="chevron" id="chevron"></span>
+      </button>
+      <div class="sites-body" id="sites-body">
+        <div class="sites-inner">
+          <div class="site-list" id="site-list"></div>
+          <div class="hint" id="hint" hidden>Turn WARP or the bypass on to check these.</div>
+          <div class="sites-foot">
+            <span class="via" id="via"></span>
+            <span id="check-busy" hidden></span>
+            <button class="icon-btn" id="refresh" title="Check now (Ctrl+R)" aria-label="Check now"></button>
+          </div>
+        </div>
+      </div>
+    </section>
 
     <footer class="foot">
       <button class="foot-btn" data-action="settings" title="Settings (Ctrl+,)"></button>

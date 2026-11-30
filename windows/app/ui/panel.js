@@ -1,47 +1,107 @@
-// The tray panel. Port of PopoverView / SiteRow / WarpCard in ../../../Sources/Views.swift:
-// same structure, states and wording.
+// The tray panel. WARP is the hero (its switch connects and disconnects Cloudflare WARP), the
+// bypass (ByeDPI) a smaller card under it, then the test sites, collapsed by default.
+// State events arrive every few seconds (WARP polling), so everything is diffed: the DOM
+// only changes, and motion only plays, when what is shown really changed.
 "use strict";
 
 const $ = (id) => document.getElementById(id);
+const REDUCED = window.matchMedia("(prefers-reduced-motion: reduce)");
+const still = () => document.documentElement.classList.contains("still") || REDUCED.matches;
+
 let S = null;            // last State from the backend
 let lastHeight = 0;
+let lockHeight = 0;      // while the sites card animates: the window keeps the larger height
 let lastRows = "";
-let lastWarp = "";
+let sitesOpen = false;
+let sitesAnim = 0;       // generation of the sites card animation; an older one's end is ignored
 
-// ---------- Derived text (Views.swift: symbol, tint, headline, subline) ----------
+// ---------- Derived state ----------
 
 const kind = (s) => s.phase.kind;
-const isOn = (s) => kind(s) === "on" || kind(s) === "starting";
+const bypassOn = (s) => kind(s) === "on" || kind(s) === "starting";
 const passCount = (s) => s.results.filter((r) => r.verdict === "pass").length;
+const warpConnected = (s) => !s.warp.busy && s.warp.status === "Connected";
 
-function look(s) {
+/** The WARP switch is on while connected, trying to connect, or one of our connects runs. */
+function warpOn(s) {
+  const w = s.warp;
+  if (w.stopping || w.job === "disconnect") return false;
+  if (w.job) return true;
+  return w.status === "Connected" || w.status === "Connecting";
+}
+
+/** The hero: orb look, headline, subline, switch. */
+function warpView(s) {
+  const w = s.warp, st = w.status;
+  if (!w.installed) {
+    return { orb: "missing", icon: ICON.cloudSlash, head: "WARP isn't installed",
+      sub: "Get the free Cloudflare WARP app to send all traffic through Cloudflare. The bypass works without it.", sw: null };
+  }
+  if (w.stopping) return { orb: "busy", icon: ICON.cloud, head: "Turning off…", sub: "Stopping the connect. WARP ends off.", sw: { on: false, disabled: true } };
+  if (w.job === "disconnect") return { orb: "busy", icon: ICON.cloud, head: "Turning off…", sub: "Disconnecting WARP.", sw: { on: false, disabled: true } };
+  if (w.busy) {
+    const sub = w.busy !== "Connecting…" ? w.busy
+      : w.endpoint ? `Trying ${w.endpoint}…` : "Looking for an endpoint that gets through…";
+    return { orb: "busy", icon: ICON.cloud, head: "Connecting…", sub, sw: { on: true, disabled: false } };
+  }
+  if (!w.loaded) return { orb: "off", icon: ICON.cloud, head: "WARP", sub: "Checking WARP…", sw: { on: false, disabled: true } };
+  if (st == null) {
+    return { orb: "error", icon: ICON.cloudBang, head: "WARP isn't answering",
+      sub: "warp-cli did not answer. Is the Cloudflare WARP service running?", sw: { on: false, disabled: false } };
+  }
+  if (st === "Connected") {
+    // The endpoint is in the card's foot.
+    const sub = w.full_tunnel ? "All traffic goes through Cloudflare."
+      : `In ${w.mode || "an unknown"} mode, so not all traffic goes through it.`;
+    return { orb: "on", icon: ICON.cloudCheck, head: "WARP is on", sub, sw: { on: true, disabled: false } };
+  }
+  if (st === "Connecting") {
+    return { orb: "busy", icon: ICON.cloud, head: "Connecting…",
+      sub: w.endpoint ? `via ${w.endpoint}` : "Its default addresses may be blocked here. Try finding a working endpoint.",
+      sw: { on: true, disabled: false } };
+  }
+  return { orb: "off", icon: ICON.cloud, head: "WARP is off",
+    sub: st === "Disconnected" ? "Turn it on to send all traffic through Cloudflare." : `WARP says: ${st}`,
+    sw: { on: false, disabled: false } };
+}
+
+/** The bypass card: status light and one line. */
+function bypassView(s) {
   const n = s.results.length, pass = passCount(s);
+  const ours = s.check_path === "bypass";
   switch (kind(s)) {
-    case "off": return { icon: ICON.shieldSlash, tint: "c-2" };
-    case "starting": return { icon: ICON.shield, tint: "c-accent" };
-    case "stopping": return { icon: ICON.shield, tint: "c-2" };
-    case "failed": return { icon: ICON.shieldX, tint: "c-red" };
+    case "off": return { dot: "", line: "Off. Turn it on if a site is still blocked." };
+    case "starting": return { dot: "pending", line: "Turning on…" };
+    case "stopping": return { dot: "pending", line: "Turning off…" };
+    case "failed": return { dot: "red", line: "Stopped after an error. Proxy settings restored." };
     default:
-      if (n === 0) return { icon: ICON.shield, tint: "c-accent" };
-      if (pass === n) return { icon: ICON.shieldCheck, tint: "c-green" };
-      if (pass === 0) return { icon: ICON.shieldX, tint: "c-red" };
-      return { icon: ICON.shieldBang, tint: "c-orange" };
+      if (!ours || n === 0) return { dot: "green", line: s.checking ? "On. Checking the test sites…" : "On. Web traffic goes through ByeDPI." };
+      return { dot: pass === n ? "green" : pass === 0 ? "red" : "amber", line: `On. ${pass} of ${n} test sites open` };
   }
 }
 
-function headline(s) {
-  return { off: "Bypass is off", starting: "Turning on…", stopping: "Turning off…", failed: "Stopped after an error", on: "Bypass is on" }[kind(s)];
+/** The sites card's summary chip. */
+function summary(s) {
+  const n = s.results.length, pass = passCount(s);
+  if (!s.check_path) return { text: waiting(s) ? "Waiting…" : "Off", tint: "" };
+  if (n === 0) return { text: s.checking ? "Checking…" : "Not checked", tint: "" };
+  return { text: `${pass} / ${n} open`, tint: pass === n ? "green" : pass === 0 ? "red" : "amber" };
 }
 
-function subline(s) {
-  switch (kind(s)) {
-    case "off": return "Traffic goes direct.";
-    case "starting": case "stopping": return "Updating the proxy settings.";
-    case "failed": return "Proxy settings restored.";
-    default:
-      if (s.results.length === 0) return s.checking ? "Checking the test sites…" : "Routing web traffic through ByeDPI.";
-      return `${passCount(s)} of ${s.results.length} test sites open`;
+/** Nothing to check through yet, but something is turning on. */
+function waiting(s) {
+  const w = s.warp;
+  return kind(s) === "starting" || (!!w.job && w.job !== "disconnect" && !w.stopping) || (!w.busy && w.status === "Connecting");
+}
+
+/** Why the sites aren't checked. */
+function hint(s) {
+  const w = s.warp;
+  if (waiting(s)) return "Checked once WARP or the bypass is on.";
+  if (!w.busy && w.status === "Connected" && !w.full_tunnel) {
+    return "WARP isn't carrying all traffic in this mode, so these aren't checked through it. Turn the bypass on to check them.";
   }
+  return "Turn WARP or the bypass on to check these.";
 }
 
 function ago(t) {
@@ -53,9 +113,9 @@ function ago(t) {
 }
 
 const VERDICT = {
-  pass: { icon: ICON.pass, tint: "c-green", label: "Open" },
-  blocked: { icon: ICON.blocked, tint: "c-red", label: "Blocked" },
-  unreachable: { icon: ICON.unreachable, tint: "c-orange", label: "Unreachable" },
+  pass: { dot: "green", label: "Open" },
+  blocked: { dot: "red", label: "Blocked" },
+  unreachable: { dot: "amber", label: "Unreachable" },
 };
 
 function shortDetail(r) {
@@ -63,157 +123,215 @@ function shortDetail(r) {
     case "connection reset after the TLS hello": return "reset";
     case "no answer (timed out)": return "timed out";
     case "proxy could not connect (IP block or no network)": return "no route";
+    case "DNS lookup failed": return "no DNS";
+    case "could not connect": return "no route";
     default: return r.detail;
   }
 }
 
-// ---------- Rendering ----------
+// ---------- Small DOM helpers ----------
+
+/** Sets text with the slide: old up and out, new up and in. No motion the first time. */
+function swapText(el, text) {
+  if (el.dataset.text === text) return;
+  const first = el.dataset.text === undefined;
+  el.dataset.text = text;
+  const span = document.createElement("span");
+  span.className = "swap";
+  span.textContent = text;
+  if (first || still()) { el.replaceChildren(span); return; }
+  for (const old of el.querySelectorAll(".swap:not(.out)")) {
+    old.classList.add("out");
+    old.setAttribute("aria-hidden", "true");
+    setTimeout(() => old.remove(), 260);
+  }
+  span.classList.add("in");
+  el.appendChild(span);
+  void span.offsetWidth; // start from .in
+  span.classList.remove("in");
+}
+
+function setHtml(el, html) {
+  if (el.dataset.html !== html) { el.dataset.html = html; el.innerHTML = html; }
+}
 
 function banner(color, icon, text, action) {
   const btn = action ? `<button class="btn small" data-action="${action.id}">${esc(action.title)}</button>` : "";
   return `<div class="banner ${color}">${icon}<div class="text">${esc(text)}</div>${btn}</div>`;
 }
 
-function renderHeader(s) {
-  const l = look(s);
-  const badge = $("badge");
-  if (badge.dataset.key !== l.icon + l.tint) {
-    badge.dataset.key = l.icon + l.tint;
-    badge.className = `badge ${l.tint}`;
-    badge.innerHTML = l.icon;
+// ---------- Rendering ----------
+
+function renderHero(s) {
+  const v = warpView(s);
+  const orb = $("orb");
+  const orbKey = v.orb + "|" + v.icon;
+  if (orb.dataset.key !== orbKey) {
+    const wasOn = orb.classList.contains("on");
+    orb.dataset.key = orbKey;
+    orb.className = `orb ${v.orb}`;
+    $("orb-glyph").innerHTML = v.icon;
+    if (v.orb === "on" && !wasOn && orb.dataset.seen && !still()) {
+      orb.classList.add("pop");
+      setTimeout(() => orb.classList.remove("pop"), 650);
+    }
+    orb.dataset.seen = "1";
   }
-  $("headline").textContent = headline(s);
-  $("subline").textContent = subline(s);
+  swapText($("headline"), v.head);
+  swapText($("subline"), v.sub);
+
+  const sw = $("warp-switch");
+  sw.hidden = !v.sw;
+  if (v.sw) {
+    sw.setAttribute("aria-checked", String(v.sw.on));
+    sw.disabled = v.sw.disabled;
+  }
+  $("get-warp").hidden = s.warp.installed;
+
+  const w = s.warp;
+  const foot = $("hero-foot");
+  foot.hidden = !w.installed || !w.loaded;
+  if (!foot.hidden) {
+    $("endpoint").textContent = w.endpoint || "WARP's default";
+    $("endpoint").title = w.endpoint
+      ? `Saved in the WARP client's settings by the endpoint search. It only affects WARP, not other connections. To remove it: warp-cli tunnel endpoint reset`
+      : "WARP picks its own address. If it never connects here, find a working endpoint.";
+    $("endpoint-note").textContent = w.endpoint ? "Saved in WARP's own settings by the endpoint search. It only affects WARP, not your other connections." : "";
+    $("warp-find").disabled = !!w.busy;
+  }
+  setHtml($("warp-banner"), w.message ? banner("amber", ICON.bang, w.message) : "");
+}
+
+function renderBypass(s) {
+  const v = bypassView(s);
+  const dot = $("bypass-dot");
+  const cls = `dot ${v.dot}`.trim();
+  if (dot.className !== cls) dot.className = cls;
+  swapText($("bypass-line"), v.line);
   const busy = $("busy");
   busy.hidden = !s.busy;
   if (s.busy && !busy.firstChild) busy.innerHTML = ring();
-  const sw = $("switch");
-  sw.setAttribute("aria-checked", String(isOn(s)));
+  const sw = $("bypass-switch");
+  sw.setAttribute("aria-checked", String(bypassOn(s)));
   sw.disabled = s.busy;
-}
 
-function renderBanners(s) {
   let html = "";
-  if (kind(s) === "failed") {
-    html += banner("red", ICON.bang, s.phase.message || "", { id: "retry", title: "Try Again" });
-  }
-  if (s.note && kind(s) === "on") html += banner("orange", ICON.info, s.note);
-  const b = $("banners");
-  if (b.innerHTML !== html) b.innerHTML = html;
+  if (kind(s) === "failed") html += banner("red", ICON.bang, s.phase.message || "", { id: "retry", title: "Try Again" });
+  if (s.note && kind(s) === "on") html += banner("amber", ICON.info, s.note);
+  setHtml($("banners"), html);
 }
 
-function row(host, result, direct, pending) {
-  let status, cls = "row", tail = "", title = host;
+function row(host, result, pending, i) {
+  let dot = "", cls = "row", verdict = "", title = host;
   if (result) {
     const v = VERDICT[result.verdict] || VERDICT.unreachable;
-    status = `<span class="status ${v.tint}">${v.icon}</span>`;
-    title = `${v.label}: ${result.detail}`;
-    if (result.verdict !== "pass") tail = `<span class="detail ${v.tint}">${esc(shortDetail(result))}</span>`;
-  } else if (pending) {
-    status = `<span class="status">${ring("small")}</span>`;
-    cls += " muted";
+    dot = v.dot;
+    title = `${host}: ${v.label} (${result.detail})`;
+    verdict = result.verdict === "pass"
+      ? `<span class="verdict">${v.label}</span>`
+      : `<span class="verdict bad c-${v.dot}">${esc(shortDetail(result))}</span>`;
   } else {
-    status = `<span class="status empty">${ICON.empty}</span>`;
+    dot = pending ? "pending" : "";
     cls += " muted";
   }
-  const chip = direct && direct.verdict === "pass"
-    ? `<span class="chip" title="This site also opened without the bypass, so it isn't blocked on this network.">open directly too</span>` : "";
-  return `<div class="${cls}" title="${esc(title)}">${status}<span class="host">${esc(host)}</span>${chip}${tail}</div>`;
+  return `<div class="${cls}" style="--i:${i}" title="${esc(title)}"><span class="dot ${dot}"></span>` +
+    `<span class="host">${esc(host)}</span>${verdict}</div>`;
 }
 
 function renderSites(s) {
-  const k = kind(s);
+  const sum = summary(s);
+  const chip = $("summary");
+  const chipCls = `chip ${sum.tint}`.trim();
+  if (chip.className !== chipCls) chip.className = chipCls;
+  if (chip.textContent !== sum.text) chip.textContent = sum.text;
+
   let html;
   if (s.results.length === 0) {
-    const pending = k === "on" || k === "starting";
-    html = s.sites.map((h) => row(h, null, null, pending)).join("");
+    const pending = !!s.check_path || kind(s) === "starting";
+    html = s.sites.map((h, i) => row(h, null, pending && s.checking, i)).join("");
   } else {
-    html = s.results.map((r) => row(r.host, r, s.direct_results.find((d) => d.host === r.host), false)).join("");
+    html = s.results.map((r, i) => row(r.host, r, false, i)).join("");
   }
-  if (html !== lastRows) { $("site-list").innerHTML = html; lastRows = html; }
+  if (html !== lastRows) {
+    lastRows = html;
+    const list = $("site-list");
+    list.innerHTML = html;
+    if (sitesOpen && !still()) for (const r of list.children) r.classList.add("enter");
+  }
 
-  renderAgo();
+  $("hint").hidden = !!s.check_path;
+  if (!s.check_path) $("hint").textContent = hint(s);
+  renderVia();
   const checking = $("check-busy");
   checking.hidden = !s.checking;
-  if (s.checking && !checking.firstChild) checking.innerHTML = ring("tiny");
+  if (s.checking && !checking.firstChild) checking.innerHTML = ring("small");
   const refresh = $("refresh");
   refresh.hidden = s.checking;
-  refresh.disabled = k !== "on";
-  $("hint").hidden = !(k === "off" || k === "failed");
+  refresh.disabled = !s.check_path;
 }
 
-function renderAgo() {
-  const a = $("ago");
-  if (S && S.last_check) {
-    a.textContent = ago(S.last_check);
-    a.title = "Last checked " + new Date(S.last_check * 1000).toLocaleTimeString();
-    a.hidden = false;
-  } else {
-    a.hidden = true;
-  }
-}
-
-function renderWarp(s) {
-  const card = $("warp");
-  const w = s.warp;
-  if (!w.installed) { card.hidden = true; return; }
-  card.hidden = false;
-  const busy = w.busy;
-  const st = w.status;
-  const connectedOrTrying = st === "Connected" || st === "Connecting";
-
-  let icon;
-  if (busy) icon = ICON.cloud;
-  else if (st === "Connected") icon = ICON.cloudCheck;
-  else if (st === "Connecting") icon = ICON.cloudUp;
-  else if (st == null) icon = w.loaded ? ICON.cloudBang : ICON.cloud;
-  else icon = ICON.cloudSlash;
-
-  const tint = busy ? "c-accent" : st === "Connected" ? "c-green" : st === "Connecting" ? "c-orange" : "c-2";
-
-  let title;
-  if (busy) title = busy;
-  else if (st === "Connected") title = "Connected";
-  else if (st === "Connecting") title = "Trying to connect";
-  else if (st != null) title = st;
-  else title = w.loaded ? "Not answering" : "Checking…";
-
-  const ep = w.endpoint ? `via ${w.endpoint}` : null;
-  let detail;
-  if (busy) detail = "This can take a few minutes.";
-  else if (st === "Connected") detail = [ep, "all traffic goes through Cloudflare"].filter(Boolean).join(", ");
-  else if (st === "Connecting") detail = w.endpoint == null ? "Its default addresses may be blocked here." : ep;
-  else if (st == null) detail = w.loaded ? "warp-cli did not answer." : "";
-  else detail = w.endpoint ? `Endpoint override: ${w.endpoint}` : "Hides names and destinations from the network.";
-
-  let action;
-  if (busy) action = ring();
-  else if (connectedOrTrying) action = `<button class="btn small" data-action="warp-disconnect">Disconnect</button>`;
-  else action = `<button class="btn small accent" data-action="warp-connect"${w.loaded ? "" : " disabled"}>Connect</button>`;
-
-  const html =
-    `<div class="section-head"><span class="section-title">Cloudflare WARP</span></div>` +
-    `<div class="warp-row"><span class="glyph ${tint}">${icon}</span>` +
-    `<div class="text"><div class="warp-title">${esc(title)}</div>` +
-    (detail ? `<div class="warp-detail">${esc(detail)}</div>` : "") + `</div>` +
-    `<div class="action">${action}</div></div>` +
-    (w.message ? banner("orange", ICON.bang, w.message) : "") +
-    (busy ? "" : `<button class="link" data-action="warp-find" title="Tries WARP endpoints over WireGuard until one connects. Can take a few minutes.">Find a working endpoint</button>`);
-  if (html !== lastWarp) { card.innerHTML = html; lastWarp = html; }
+function renderVia() {
+  const el = $("via");
+  if (!S || !S.check_path) { el.textContent = ""; return; }
+  const path = S.check_path === "bypass" ? "Through the bypass" : "Through WARP";
+  el.textContent = S.last_check ? `${path} · ${ago(S.last_check)}` : path;
+  el.title = S.last_check ? "Last checked " + new Date(S.last_check * 1000).toLocaleTimeString() : "";
 }
 
 function render(s) {
   S = s;
-  renderHeader(s);
-  renderBanners(s);
+  renderHero(s);
+  renderBypass(s);
   renderSites(s);
-  renderWarp(s);
   measure();
+}
+
+// ---------- Sites card: expand / collapse ----------
+
+function setSitesOpen(open, animate = true) {
+  if (open === sitesOpen) return;
+  sitesOpen = open;
+  const card = $("sites"), body = $("sites-body");
+  $("sites-head").setAttribute("aria-expanded", String(open));
+  const gen = ++sitesAnim;
+  if (!animate || still()) {
+    card.classList.toggle("open", open);
+    body.style.height = "";
+    lockHeight = 0;
+    measure();
+    return;
+  }
+  const from = body.getBoundingClientRect().height;
+  const rootNow = $("root").getBoundingClientRect().height;
+  card.classList.toggle("open", open);
+  body.style.height = "";
+  const to = open ? body.scrollHeight : 0;
+  // The window takes the larger of the two heights for the whole animation (anchored at the
+  // bottom, the content moves up into it), then fits again.
+  lockHeight = Math.ceil(rootNow + Math.max(0, to - from));
+  measure();
+  body.style.height = `${from}px`;
+  void body.offsetHeight;
+  body.style.height = `${to}px`;
+  if (open) for (const r of $("site-list").children) r.classList.add("enter");
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    body.removeEventListener("transitionend", onEnd);
+    if (gen !== sitesAnim) return; // a newer toggle owns the height and the lock
+    body.style.height = "";
+    lockHeight = 0;
+    measure();
+  };
+  const onEnd = (e) => { if (e.target === body && e.propertyName === "height") finish(); };
+  body.addEventListener("transitionend", onEnd);
+  setTimeout(finish, 600);
 }
 
 /** Tells the backend the content height so the window fits it (and stays above the tray). */
 function measure() {
-  const h = Math.ceil($("root").getBoundingClientRect().height);
+  const h = Math.max(lockHeight, Math.ceil($("root").getBoundingClientRect().height));
   if (h > 0 && h !== lastHeight) {
     lastHeight = h;
     invoke("resize_panel", { height: h }).catch(console.error);
@@ -224,37 +342,46 @@ function measure() {
 
 const ACTIONS = {
   retry: () => send("set_on", true),
-  "warp-connect": () => send("warp_connect"),
-  "warp-disconnect": () => send("warp_disconnect"),
   "warp-find": () => send("warp_find"),
+  "get-warp": () => invoke("get_warp"),
   settings: () => invoke("open_settings"),
   log: () => invoke("show_log"),
   quit: () => invoke("quit"),
 };
 
-function toggle() {
+function toggleWarp() {
+  if (!S || !S.warp.installed || $("warp-switch").disabled) return;
+  const on = !warpOn(S);
+  $("warp-switch").setAttribute("aria-checked", String(on)); // feels instant; the next state confirms
+  send(on ? "warp_connect" : "warp_disconnect");
+}
+
+function toggleBypass() {
   if (!S || S.busy) return;
-  const on = !isOn(S);
-  $("switch").setAttribute("aria-checked", String(on)); // feels instant; the next state confirms
+  const on = !bypassOn(S);
+  $("bypass-switch").setAttribute("aria-checked", String(on));
   send("set_on", on);
 }
 
 function checkNow() {
-  if (S && kind(S) === "on" && !S.checking) send("check_now");
+  if (S && S.check_path && !S.checking) send("check_now");
 }
 
 document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-action]");
   if (b && !b.disabled && ACTIONS[b.dataset.action]) ACTIONS[b.dataset.action]();
 });
-$("switch").addEventListener("click", toggle);
+$("warp-switch").addEventListener("click", toggleWarp);
+$("bypass-switch").addEventListener("click", toggleBypass);
 $("refresh").addEventListener("click", checkNow);
+$("sites-head").addEventListener("click", () => setSitesOpen(!sitesOpen));
 
 document.addEventListener("keydown", (e) => {
   const ctrl = e.ctrlKey || e.metaKey;
   const k = e.key.toLowerCase();
   if (e.key === "Escape") { e.preventDefault(); invoke("hide_panel"); }
-  else if (ctrl && k === "t") { e.preventDefault(); toggle(); }
+  else if (ctrl && k === "t") { e.preventDefault(); toggleWarp(); }
+  else if (ctrl && k === "b") { e.preventDefault(); toggleBypass(); }
   else if (ctrl && k === "r") { e.preventDefault(); checkNow(); }
   else if (ctrl && k === ",") { e.preventDefault(); invoke("open_settings"); }
   else if (ctrl && k === "q") { e.preventDefault(); invoke("quit"); }
@@ -262,21 +389,26 @@ document.addEventListener("keydown", (e) => {
 
 // ---------- Static bits ----------
 
-(function footer() {
-  const labels = { settings: [ICON.gear, "Settings…"], log: [ICON.doc, "Log"], quit: [ICON.power, "Quit"] };
+(function statics() {
+  const labels = { settings: [ICON.gear, "Settings"], log: [ICON.doc, "Log"], quit: [ICON.power, "Quit"] };
   for (const b of document.querySelectorAll(".foot-btn")) {
     const [icon, text] = labels[b.dataset.action];
     b.innerHTML = `${icon}<span>${text}</span>`;
   }
   $("refresh").innerHTML = ICON.refresh;
+  $("chevron").innerHTML = ICON.chevron;
+  $("get-warp").innerHTML = `<span>Get Cloudflare WARP</span>${ICON.arrowUpRight}`;
+  $("get-warp").title = "Opens one.one.one.one in your browser";
 })();
 
 // ---------- Start ----------
 
 (async function start() {
+  // Screenshots show the sites card open, so the rows can be checked.
+  if (CFG.screenshot) setSitesOpen(true, false);
   await listen("state", render);
   await listen("panel-shown", () => {
-    renderAgo();
+    renderVia();
     lastHeight = 0;
     measure();
     if (CFG.screenshot) {
@@ -285,7 +417,7 @@ document.addEventListener("keydown", (e) => {
     }
   });
   new ResizeObserver(measure).observe($("root"));
-  setInterval(renderAgo, 15000);
+  setInterval(renderVia, 15000);
   try {
     render(await invoke("get_state"));
   } catch (e) {

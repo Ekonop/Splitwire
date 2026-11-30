@@ -19,7 +19,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
-use splitwire_core::controller::{Command, Controller, Phase, State};
+use splitwire_core::controller::{CheckPath, Command, Controller, Phase, State, WarpJob};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -28,6 +28,8 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindow, We
 const PANEL: &str = "panel";
 const SETTINGS: &str = "settings";
 const PANEL_WIDTH: f64 = 360.0;
+/// Where "Get Cloudflare WARP" goes. Fixed here: the UI can't open other URLs.
+const WARP_DOWNLOAD_URL: &str = "https://one.one.one.one/";
 /// A click on the tray icon that closed the panel (by taking focus from it) must not reopen it.
 const REOPEN_GUARD: Duration = Duration::from_millis(300);
 
@@ -137,6 +139,7 @@ struct Shell {
 
 struct TrayParts {
     icon: TrayIcon,
+    warp: MenuItem<tauri::Wry>,
     toggle: MenuItem<tauri::Wry>,
     check: MenuItem<tauri::Wry>,
 }
@@ -183,7 +186,9 @@ fn apply_state(app: &AppHandle, s: &State) {
     let Some(t) = shell.tray.get() else { return };
     let (icon, tip) = tray_look(s);
     let on = matches!(s.phase, Phase::On | Phase::Starting);
-    let key = format!("{icon}|{tip}|{on}|{}|{}", s.busy, s.checking);
+    let (warp_text, warp_enabled) = warp_menu(s);
+    let check_enabled = s.check_path.is_some() && !s.checking;
+    let key = format!("{icon}|{tip}|{on}|{}|{check_enabled}|{warp_text}|{warp_enabled}", s.busy);
     {
         let mut ui = shell.ui();
         if ui.icon_key == key { return; }
@@ -191,20 +196,54 @@ fn apply_state(app: &AppHandle, s: &State) {
     }
     let _ = t.icon.set_icon(Some(tray_image(icon)));
     let _ = t.icon.set_tooltip(Some(&tip));
-    let _ = t.toggle.set_text(if on { "Turn Off" } else { "Turn On" });
+    let _ = t.warp.set_text(warp_text);
+    let _ = t.warp.set_enabled(warp_enabled);
+    let _ = t.toggle.set_text(if on { "Turn Bypass Off" } else { "Turn Bypass On" });
     let _ = t.toggle.set_enabled(!s.busy);
-    let _ = t.check.set_enabled(s.phase == Phase::On && !s.checking);
+    let _ = t.check.set_enabled(check_enabled);
 }
 
 fn pass_count(s: &State) -> usize {
     s.results.iter().filter(|r| r.verdict == splitwire_core::probe::Verdict::Pass).count()
 }
 
-/// Tray icon name and tooltip, as the macOS status item (`symbol`, `tooltip` in Views.swift).
+fn warp_connected(s: &State) -> bool {
+    s.warp.busy.is_none() && s.warp.status.as_deref() == Some("Connected")
+}
+
+/// Connected, trying to connect, or one of our connects/searches running: the switch is on.
+fn warp_on(s: &State) -> bool {
+    if s.warp.stopping {
+        return false;
+    }
+    match s.warp.job {
+        Some(WarpJob::Disconnect) => false,
+        Some(_) => true,
+        None => matches!(s.warp.status.as_deref(), Some("Connected" | "Connecting")),
+    }
+}
+
+/// The tray menu's WARP item: text, enabled.
+fn warp_menu(s: &State) -> (&'static str, bool) {
+    let w = &s.warp;
+    if !w.installed {
+        ("Get Cloudflare WARP…", true)
+    } else if w.job == Some(WarpJob::Disconnect) || w.stopping {
+        ("Disconnecting WARP…", false)
+    } else if warp_on(s) {
+        ("Disconnect WARP", true)
+    } else {
+        ("Connect WARP", w.loaded)
+    }
+}
+
+/// Tray icon name and tooltip: WARP first (connected is "on"), then the bypass, as the
+/// macOS status item does for the bypass (`symbol`, `tooltip` in Views.swift).
 fn tray_look(s: &State) -> (&'static str, String) {
     let pass = pass_count(s);
     let n = s.results.len();
-    let icon = match &s.phase {
+    let sites = if n > 0 { format!(", {pass} of {n} test sites open") } else { String::new() };
+    let bypass_icon = match &s.phase {
         Phase::Off => "off",
         Phase::Starting | Phase::Stopping => "working",
         Phase::Failed(_) => "error",
@@ -213,17 +252,31 @@ fn tray_look(s: &State) -> (&'static str, String) {
         Phase::On if pass == 0 => "error",
         Phase::On => "partial",
     };
-    let headline = match &s.phase {
+    let bypass = match &s.phase {
         Phase::Off => "bypass is off",
-        Phase::Starting => "turning on…",
-        Phase::Stopping => "turning off…",
-        Phase::Failed(_) => "stopped after an error",
+        Phase::Starting => "bypass is turning on…",
+        Phase::Stopping => "bypass is turning off…",
+        Phase::Failed(_) => "bypass stopped after an error",
         Phase::On => "bypass is on",
     };
-    let tip = if s.phase == Phase::On && n > 0 {
-        format!("Splitwire: on, {pass} of {n} test sites open")
+    let bypass = if s.check_path == Some(CheckPath::Bypass) { format!("{bypass}{sites}") } else { bypass.to_string() };
+    let w = &s.warp;
+    let busy = w.busy.is_some() || w.status.as_deref() == Some("Connecting");
+    let icon = if warp_connected(s) { "on" } else if busy { "working" } else { bypass_icon };
+    let tip = if !w.installed {
+        format!("Splitwire: {bypass}")
     } else {
-        format!("Splitwire: {headline}")
+        let warp = if w.job == Some(WarpJob::Disconnect) || w.stopping {
+            "WARP is disconnecting…".to_string()
+        } else if busy {
+            "WARP is connecting…".to_string()
+        } else if warp_connected(s) {
+            let sites = if s.check_path == Some(CheckPath::Warp) { sites.as_str() } else { "" };
+            format!("WARP is on{sites}")
+        } else {
+            "WARP is off".to_string()
+        };
+        format!("Splitwire: {warp}; {bypass}")
     };
     (icon, tip)
 }
@@ -423,6 +476,10 @@ fn show_log(shell: tauri::State<'_, Shell>) {
     }
 }
 
+/// "Get Cloudflare WARP": its download page in the default browser.
+#[tauri::command]
+fn get_warp() { open_path(WARP_DOWNLOAD_URL); }
+
 #[tauri::command]
 fn quit(app: AppHandle) {
     // Hide first: the restore in shutdown can take a moment and the panel would look frozen.
@@ -481,11 +538,13 @@ async fn snap(window: WebviewWindow, name: String) -> Result<String, String> {
     result.map(|_| path.display().to_string())
 }
 
+/// Opens a file (or an http(s) URL) with its default app.
 fn open_path(path: &str) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        // explorer.exe opens a file with its default app; no console window.
+        // explorer.exe opens a file with its default app, a URL in the default browser; no
+        // console window.
         let _ = std::process::Command::new("explorer.exe").arg(path).creation_flags(0x0800_0000).spawn();
     }
     #[cfg(target_os = "macos")]
@@ -497,20 +556,31 @@ fn open_path(path: &str) {
 // MARK: - Tray
 
 fn build_tray(app: &AppHandle) -> tauri::Result<TrayParts> {
-    let toggle = MenuItem::with_id(app, "toggle", "Turn On", true, None::<&str>)?;
+    let warp = MenuItem::with_id(app, "warp", "Connect WARP", false, None::<&str>)?;
+    let toggle = MenuItem::with_id(app, "toggle", "Turn Bypass On", true, None::<&str>)?;
     let check = MenuItem::with_id(app, "check", "Check Now", false, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", "Quit Splitwire", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&toggle, &check, &sep, &settings, &quit_item])?;
+    let menu = Menu::with_items(app, &[&warp, &toggle, &check, &sep, &settings, &quit_item])?;
     let icon = TrayIconBuilder::with_id("splitwire")
         .icon(tray_image("off"))
-        .tooltip("Splitwire: bypass is off")
+        .tooltip("Splitwire")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, e| {
             let shell = app.state::<Shell>();
             match e.id().as_ref() {
+                "warp" => {
+                    let Some(s) = shell.backend.get().map(|b| b.state()) else { return };
+                    if !s.warp.installed {
+                        get_warp();
+                    } else if warp_on(&s) {
+                        shell.send(Command::WarpDisconnect);
+                    } else {
+                        shell.send(Command::WarpConnect);
+                    }
+                }
                 "toggle" => shell.send(Command::Toggle),
                 "check" => shell.send(Command::CheckNow),
                 "settings" => open_settings_window(app),
@@ -524,7 +594,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayParts> {
             }
         })
         .build(app)?;
-    Ok(TrayParts { icon, toggle, check })
+    Ok(TrayParts { icon, warp, toggle, check })
 }
 
 // MARK: - Main
@@ -557,7 +627,7 @@ fn main() {
     let app = builder
         .manage(shell)
         .invoke_handler(tauri::generate_handler![
-            get_state, send, open_settings, show_log, quit, hide_panel, resize_panel, window_ready, snap
+            get_state, send, open_settings, show_log, get_warp, quit, hide_panel, resize_panel, window_ready, snap
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]
@@ -627,11 +697,31 @@ mod tests {
         assert!(serde_json::from_str::<UiCommand>(r#"{"cmd":"nope"}"#).is_err());
     }
 
+    /// WARP first, then the bypass; the site count goes with the path it was checked on.
     #[test]
-    fn tooltip_matches_macos() {
+    fn tray_warp_first() {
         let mut s = demo::sample_for_test("on-mixed");
-        assert_eq!(tray_look(&s), ("partial", "Splitwire: on, 3 of 6 test sites open".to_string()));
+        assert_eq!(tray_look(&s), ("partial", "Splitwire: WARP is off; bypass is on, 3 of 6 test sites open".to_string()));
+        assert_eq!(warp_menu(&s), ("Connect WARP", true));
+
+        let s2 = demo::sample_for_test("warp-on");
+        assert_eq!(tray_look(&s2), ("on", "Splitwire: WARP is on, 6 of 6 test sites open; bypass is off".to_string()));
+        assert_eq!(warp_menu(&s2), ("Disconnect WARP", true));
+
+        let s3 = demo::sample_for_test("both-on");
+        assert_eq!(tray_look(&s3).0, "on");
+
+        let s4 = demo::sample_for_test("warp-connecting");
+        assert_eq!(tray_look(&s4).0, "working");
+        assert_eq!(warp_menu(&s4), ("Disconnect WARP", true), "stops the search");
+
+        let s5 = demo::sample_for_test("warp-missing");
+        assert_eq!(tray_look(&s5), ("partial", "Splitwire: bypass is on, 3 of 6 test sites open".to_string()));
+        assert_eq!(warp_menu(&s5), ("Get Cloudflare WARP…", true));
+
         s.phase = Phase::Off;
-        assert_eq!(tray_look(&s).1, "Splitwire: bypass is off");
+        s.results.clear();
+        s.check_path = None;
+        assert_eq!(tray_look(&s), ("off", "Splitwire: WARP is off; bypass is off".to_string()));
     }
 }
