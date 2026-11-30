@@ -21,6 +21,7 @@ final class PACServer {
     private var _failure: String?
     /// Set if the listener fails; macOS then goes direct. Readable from any thread.
     var failure: String? { lock.lock(); defer { lock.unlock() }; return _failure }
+    func recordFailure(_ msg: String) { lock.lock(); _failure = msg; lock.unlock() }
     /// Called on the main queue when the listener fails.
     var onFailure: ((String) -> Void)?
 

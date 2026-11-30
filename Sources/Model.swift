@@ -76,6 +76,13 @@ final class Settings {
     }
 }
 
+/// One line, single spaces; empty means the default. A Return in the flags box
+/// shouldn't end up in the stored flags.
+func normalizeFlags(_ text: String) -> String {
+    let t = text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+    return t.isEmpty ? Defaults.flags : t
+}
+
 // MARK: - UI state
 
 enum Phase: Equatable {

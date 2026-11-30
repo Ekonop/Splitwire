@@ -483,10 +483,7 @@ struct GeneralPane: View {
         .onChange(of: flags) { old, _ in if loaded && !old.isEmpty { m.flagsError = nil } }
     }
 
-    private var dirty: Bool {
-        let t = flags.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (t.isEmpty ? Defaults.flags : t) != m.flags
-    }
+    private var dirty: Bool { normalizeFlags(flags) != m.flags }
 }
 
 struct ListPane: View {

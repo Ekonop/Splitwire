@@ -13,6 +13,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     var signalSources: [DispatchSourceSignal] = []
     var clickMonitor: Any?
     var bag: Set<AnyCancellable> = []
+    var iconKey = ""
+    /// When the popover last closed: a click on the shield that closed it (the transient
+    /// popover closes on mouse-down) must not reopen it on mouse-up.
+    var lastClose = Date.distantPast
 
     func applicationDidFinishLaunching(_ n: Notification) {
         let others = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
@@ -33,7 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
         model.objectWillChange
-            .receive(on: RunLoop.main)
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] in self?.refreshIcon() }
             .store(in: &bag)
         refreshIcon()
@@ -67,8 +71,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 self.model.setOn(on)
             }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 22) {
-            Log.write("toggle-test: done; phase \(self.model.phase), pending \(self.model.pending)")
+        // Then flags on the running bypass (with a stray newline), and back to the default.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 18) { Log.write("toggle-test: on"); self.model.setOn(true) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 23) { Log.write("toggle-test: flags"); self.model.saveFlags("--tlsrec 1+s\n  -d 1+s") }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { Log.write("toggle-test: default flags"); self.model.saveFlags("") }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 38) {
+            Log.write("toggle-test: done; phase \(self.model.phase), pending \(self.model.pending), results \(self.model.results.count), flags \(self.model.flags)")
         }
     }
 
@@ -83,6 +91,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// Reads the model on the next run-loop pass (objectWillChange fires before the change).
     func refreshIcon() {
         guard let button = statusItem?.button else { return }
+        let key = "\(model.symbol)|\(model.tooltip)|\(model.phase == .off)"
+        guard key != iconKey else { return }
+        iconKey = key
         let img = NSImage(systemSymbolName: model.symbol, accessibilityDescription: model.tooltip)
         img?.isTemplate = true
         button.image = img
@@ -97,7 +108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             showQuickMenu()
         } else if popover.isShown {
             popover.performClose(nil)
-        } else {
+        } else if Date().timeIntervalSince(lastClose) > 0.3 {
             showPopover()
         }
     }
@@ -150,6 +161,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func popoverDidClose(_ n: Notification) {
+        lastClose = Date()
         controller.popoverVisible(false)
         if let m = clickMonitor { NSEvent.removeMonitor(m); clickMonitor = nil }
     }
@@ -165,6 +177,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             for pane in SettingsPane.allCases {
                 let vc = NSHostingController(rootView: pane.view(model))
                 vc.preferredContentSize = pane.size
+                vc.title = pane.title
                 let item = NSTabViewItem(viewController: vc)
                 item.label = pane.title
                 item.image = NSImage(systemSymbolName: pane.symbol, accessibilityDescription: pane.title)

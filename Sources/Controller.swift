@@ -22,8 +22,13 @@ final class Controller {
     /// Set by the app delegate.
     var openSettings: (() -> Void)?
 
-    // work-queue only
-    private var terminating = false
+    /// Set on main at quit, before waiting on `work`, so queued jobs skip their work.
+    private let termLock = NSLock()
+    private var _terminating = false
+    private var terminating: Bool {
+        get { termLock.lock(); defer { termLock.unlock() }; return _terminating }
+        set { termLock.lock(); _terminating = newValue; termLock.unlock() }
+    }
 
     // main only
     private var checkTimer: Timer?
@@ -43,7 +48,10 @@ final class Controller {
         engine.onUnexpectedExit = { [weak self] msg in self?.engineDied(msg) }
         pac.onFailure = { [weak self] msg in self?.work.async { self?.pacFailed(msg) } }
         do { try pac.start(preferredPort: Defaults.pacPort) }
-        catch { Log.write("PAC server failed: \(error)") }
+        catch {
+            Log.write("PAC server failed: \(error)")
+            pac.recordFailure("the proxy auto-config server could not start: \(error.localizedDescription)")
+        }
         pac.update(socksPort: nil, domains: [])
 
         model.flags = settings.flags
@@ -66,10 +74,8 @@ final class Controller {
 
     /// Restores everything before the app exits. Blocks until queued work is done.
     func terminate() {
-        work.sync {
-            terminating = true
-            shutdownBypass()
-        }
+        terminating = true
+        work.sync { shutdownBypass() }
     }
 
     // MARK: On / off
@@ -101,8 +107,9 @@ final class Controller {
     private func reconcile() {
         guard !terminating else { return }
         if settings.wantOn {
-            if engine.isRunning { publish(.on); return }
-            startBypass()
+            if !engine.isRunning { startBypass() }
+            else if engine.flags != settings.flags { restartInPlace() }
+            else { publish(.on, note: vpnNote()) }
         } else {
             shutdownBypass()
             publish(.off)
@@ -142,17 +149,31 @@ final class Controller {
         settings.owned = owned
         let url = pac.url
         var failedServices: [String] = []
-        for s in services where !SystemProxy.set(s, url: url) { failedServices.append(s) }
+        for s in services where !terminating && !SystemProxy.set(s, url: url) { failedServices.append(s) }
         if !failedServices.isEmpty { Log.write("could not set proxy on: \(failedServices.joined(separator: ", "))") }
         Log.write("proxy auto-config set on: \(services.joined(separator: ", "))")
 
-        var note: String?
-        if let iface = SystemProxy.defaultInterface(), iface.hasPrefix("utun") {
-            note = "A VPN carries all traffic (\(iface)), so the bypass may not apply."
-        }
         // ciadpi may have died while the settings were being changed.
         guard engine.isRunning else { fail("ciadpi stopped while starting"); return }
-        publish(.on, note: note)
+        publish(.on, note: vpnNote())
+    }
+
+    /// Work. New flags on the running bypass: restart ciadpi on the same port, keeping the
+    /// proxy settings. Earlier check results describe the old flags, so they are dropped.
+    private func restartInPlace() {
+        let port = engine.port
+        do {
+            try engine.start(flags: settings.flags, port: port)
+            Log.write("ciadpi restarted with: \(settings.flags)")
+            applyPAC(socksPort: port)
+            publish(.on, note: vpnNote(), fresh: true)
+        } catch { fail(error.localizedDescription) }
+    }
+
+    /// Work.
+    private func vpnNote() -> String? {
+        guard let iface = SystemProxy.defaultInterface(), iface.hasPrefix("utun") else { return nil }
+        return "A VPN carries all traffic (\(iface)), so the bypass may not apply."
     }
 
     /// Work. PAC to DIRECT first, then settings back, then the engine: never a moment where
@@ -211,16 +232,21 @@ final class Controller {
         fail(msg)
     }
 
-    /// Work. Sends the new phase to the UI; starts a check when it's on.
-    private func publish(_ phase: Phase, note: String? = nil) {
+    /// Work. Sends the new phase to the UI; starts a check when it's on. `fresh` means
+    /// ciadpi was restarted, so earlier results (and any check in flight) no longer apply.
+    private func publish(_ phase: Phase, note: String? = nil, fresh: Bool = false) {
         let port = phase == .on ? engine.port : nil
         DispatchQueue.main.async {
             let m = self.model
-            if phase == .on && (m.phase != .on || m.activePort != port) { m.session += 1 }
+            if phase == .on && (fresh || m.phase != .on || m.activePort != port) {
+                m.session += 1
+                m.results = []
+                m.directResults = []
+            }
             m.phase = phase
             m.activePort = port
             if phase == .on {
-                if note != nil { m.note = note }
+                m.note = note
                 if m.results.isEmpty { self.check(direct: false) }
             } else {
                 m.results = []
@@ -255,7 +281,10 @@ final class Controller {
                 }
                 if !pacOK {
                     self.work.async {
-                        guard self.engine.isRunning, self.engine.port == port else { return }
+                        guard !self.terminating, self.engine.isRunning, self.engine.port == port else { return }
+                        // Look again here: an off/on since the check makes the first look stale.
+                        let url = self.pac.url
+                        if run("/usr/bin/curl", ["-s", "--max-time", "3", url]).out.contains("127.0.0.1:\(port)") { return }
                         self.fail("the proxy auto-config file is not being served")
                     }
                     return
@@ -271,9 +300,7 @@ final class Controller {
     // MARK: Settings (main)
 
     func saveFlags(_ text: String) {
-        // One line, single spaces: a Return in the box shouldn't end up in the stored flags.
-        let new = text.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" || $0 == "\r" }).joined(separator: " ")
-        let flags = new.isEmpty ? Defaults.flags : new
+        let flags = normalizeFlags(text)
         model.flagsError = nil
         model.validatingFlags = true
         // Validate with a throwaway ciadpi, never the running one. On `work`, so picking
@@ -287,10 +314,11 @@ final class Controller {
                 try test.start(flags: flags, port: freePort(from: 19600, excluding: busy))
                 test.stop()
             } catch let e { error = e.localizedDescription }
+            // Stored here, on `work`, so any turn-on queued behind this job already uses them.
+            if error == nil { self.settings.flags = flags }
             DispatchQueue.main.async {
                 self.model.validatingFlags = false
                 if let error { self.model.flagsError = error; return }
-                self.settings.flags = flags
                 self.model.flags = flags
                 self.restartEngine()
             }
@@ -301,6 +329,7 @@ final class Controller {
         let list = parseHosts(text)
         settings.sites = list.isEmpty ? Defaults.sites : list
         model.sites = settings.sites
+        model.session += 1   // a check in flight was for the old list
         model.results = []
         model.directResults = []
         check(direct: false)
@@ -333,21 +362,12 @@ final class Controller {
         }
     }
 
-    /// Restarts ciadpi with new flags, keeping the proxy settings (or turns on after a failure).
+    /// New flags: reconcile restarts ciadpi in place when it runs with other flags (or turns
+    /// on after a failure).
     private func restartEngine() {
         guard model.wantOn else { return }
         if model.phase != .on { setWanted(true); return }
-        model.results = []
-        enqueue {
-            guard !self.terminating, self.settings.wantOn else { return }
-            guard self.engine.isRunning else { self.startBypass(); return }
-            do {
-                try self.engine.start(flags: self.settings.flags, port: self.engine.port)
-                Log.write("ciadpi restarted with: \(self.settings.flags)")
-                self.applyPAC(socksPort: self.engine.port)
-                self.publish(.on)
-            } catch { self.fail(error.localizedDescription) }
-        }
+        enqueue { self.reconcile() }
     }
 
     // MARK: Open at Login (main)
