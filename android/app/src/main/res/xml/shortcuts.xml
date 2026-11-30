@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Long-press the app icon. targetPackage must be the applicationId. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="on"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_on"
+        android:shortcutShortLabel="@string/shortcut_on_short"
+        android:shortcutLongLabel="@string/shortcut_on_long">
+        <intent
+            android:action="io.github.arpanz.splitwire.action.ON"
+            android:targetPackage="io.github.arpanz.splitwire"
+            android:targetClass="io.github.arpanz.splitwire.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="off"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_off"
+        android:shortcutShortLabel="@string/shortcut_off_short"
+        android:shortcutLongLabel="@string/shortcut_off_long">
+        <intent
+            android:action="io.github.arpanz.splitwire.action.OFF"
+            android:targetPackage="io.github.arpanz.splitwire"
+            android:targetClass="io.github.arpanz.splitwire.MainActivity" />
+    </shortcut>
+</shortcuts>

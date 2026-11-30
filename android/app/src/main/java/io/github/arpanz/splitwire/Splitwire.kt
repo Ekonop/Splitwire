@@ -1,0 +1,36 @@
+package io.github.arpanz.splitwire
+
+import android.content.Context
+import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * The app's single controller (process-wide). The UI only reads [state] and calls these
+ * intents; none of them block (work runs on a background dispatcher). WARP itself is
+ * [io.github.arpanz.splitwire.warp.WarpEngine].
+ */
+interface SplitwireApi {
+    val state: StateFlow<UiState>
+
+    /** Turn WARP on/off. Off -> On may end in [Phase.NeedsPermission]. */
+    fun setOn(on: Boolean)
+    fun toggle()
+    /** Probes the sites through WARP (only while on). */
+    fun checkNow()
+    fun saveSites(text: String)
+    fun setExcludedApps(packages: Set<String>)
+    /** User tapped "Accept" on Cloudflare's terms in the WARP card. */
+    fun acceptWarpTerms()
+    /** Register a WARP device (needs terms accepted). */
+    fun registerWarp()
+    /** Try candidate endpoints until a handshake succeeds; saves the winner. */
+    fun findWarpEndpoint()
+    /** Called after the user granted VPN permission. */
+    fun permissionGranted()
+}
+
+/** Access point: `Splitwire.get(context)`. */
+object Splitwire {
+    @Volatile private var instance: SplitwireApi? = null
+    fun get(context: Context): SplitwireApi =
+        instance ?: synchronized(this) { instance ?: Controller(context.applicationContext).also { instance = it } }
+}

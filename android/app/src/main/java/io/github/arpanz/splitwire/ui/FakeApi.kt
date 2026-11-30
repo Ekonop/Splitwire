@@ -1,0 +1,135 @@
+package io.github.arpanz.splitwire.ui
+
+import io.github.arpanz.splitwire.Defaults
+import io.github.arpanz.splitwire.Phase
+import io.github.arpanz.splitwire.SiteResult
+import io.github.arpanz.splitwire.SplitwireApi
+import io.github.arpanz.splitwire.UiState
+import io.github.arpanz.splitwire.Verdict
+import io.github.arpanz.splitwire.WarpState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+/**
+ * Screenshot/demo stand-in for the controller: starts from a named preset and simulates the
+ * intents (no VPN, no network). Selected by MainActivity when the launch intent has `demo`.
+ *
+ * Presets: terms, setup, off, starting, on, on-mixed, failed, permission, searching.
+ */
+class FakeApi(preset: String) : SplitwireApi {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val _state = MutableStateFlow(stateFor(preset))
+    override val state: StateFlow<UiState> = _state
+
+    fun close() = scope.cancel()
+
+    override fun setOn(on: Boolean) {
+        if (on) start() else stop()
+    }
+
+    override fun toggle() = setOn(_state.value.phase !is Phase.On && _state.value.phase !is Phase.Starting)
+
+    override fun checkNow() {
+        scope.launch {
+            _state.update { it.copy(checking = true) }
+            delay(1500)
+            _state.update { it.copy(checking = false, lastCheck = System.currentTimeMillis(), results = mixedResults(it.sites)) }
+        }
+    }
+
+    override fun saveSites(text: String) {
+        val sites = text.split('\n', ',', ' ').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+        _state.update { it.copy(sites = sites.ifEmpty { Defaults.SITES }) }
+    }
+
+    override fun setExcludedApps(packages: Set<String>) = _state.update { it.copy(excludedApps = packages) }
+
+    override fun acceptWarpTerms() = _state.update { it.copy(warp = it.warp.copy(termsAccepted = true)) }
+
+    override fun registerWarp() {
+        scope.launch {
+            _state.update { it.copy(warp = it.warp.copy(busy = "Registering with Cloudflare…", message = null)) }
+            delay(2000)
+            _state.update { it.copy(warp = it.warp.copy(busy = null, registered = true)) }
+        }
+    }
+
+    override fun findWarpEndpoint() {
+        scope.launch {
+            val candidates = Defaults.WARP_ENDPOINTS.take(4)
+            for ((i, e) in candidates.withIndex()) {
+                _state.update { it.copy(warp = it.warp.copy(busy = "Trying $e (${i + 1} of 16)…", message = null)) }
+                delay(1200)
+            }
+            _state.update { it.copy(warp = it.warp.copy(busy = null, endpoint = candidates.last())) }
+        }
+    }
+
+    override fun permissionGranted() = start()
+
+    private fun start() {
+        scope.launch {
+            _state.update { it.copy(phase = Phase.Starting, busy = true, results = emptyList()) }
+            delay(1200)
+            _state.update { it.copy(phase = Phase.On, busy = false, checking = true, warp = it.warp.copy(handshakeAgeSec = 3)) }
+            delay(1500)
+            _state.update { it.copy(checking = false, lastCheck = System.currentTimeMillis(),
+                results = it.sites.map { h -> SiteResult(h, Verdict.PASS, "HTTP 200") }) }
+        }
+    }
+
+    private fun stop() {
+        scope.launch {
+            _state.update { it.copy(phase = Phase.Stopping, busy = true) }
+            delay(600)
+            _state.update { it.copy(phase = Phase.Off, busy = false, results = emptyList(),
+                lastCheck = null, checking = false, warp = it.warp.copy(handshakeAgeSec = null)) }
+        }
+    }
+
+    companion object {
+        private val details = listOf(
+            "connection reset after the TLS hello", "no answer (timed out)",
+            "could not connect (no route)",
+        )
+
+        private fun mixedResults(sites: List<String>) = sites.mapIndexed { i, h ->
+            when (i % 6) {
+                1 -> SiteResult(h, Verdict.BLOCKED, details[0])
+                4 -> SiteResult(h, Verdict.BLOCKED, details[1])
+                5 -> SiteResult(h, Verdict.UNREACHABLE, details[2])
+                else -> SiteResult(h, Verdict.PASS, "TLS handshake completed")
+            }
+        }
+
+        private val registeredWarp = WarpState(registered = true, termsAccepted = true, endpoint = "188.114.97.1:854")
+
+        fun stateFor(preset: String): UiState {
+            val now = System.currentTimeMillis()
+            val ready = UiState(warp = registeredWarp)
+            return when (preset) {
+                "terms" -> UiState()
+                "setup" -> UiState(warp = WarpState(termsAccepted = true))
+                "starting" -> ready.copy(phase = Phase.Starting, busy = true)
+                "on" -> ready.copy(phase = Phase.On, lastCheck = now - 12_000, warp = registeredWarp.copy(handshakeAgeSec = 14),
+                    results = Defaults.SITES.map { SiteResult(it, Verdict.PASS, "HTTP 200") })
+                "on-mixed" -> ready.copy(phase = Phase.On, lastCheck = now - 40_000, warp = registeredWarp.copy(handshakeAgeSec = 14),
+                    results = mixedResults(Defaults.SITES))
+                "failed" -> ready.copy(phase = Phase.Failed("No WireGuard handshake with 188.114.97.1:854 in 12 s (blocked by address?)"))
+                "permission" -> ready.copy(phase = Phase.NeedsPermission)
+                "searching" -> ready.copy(warp = registeredWarp.copy(
+                    busy = "Trying 188.114.98.1:500 (2 of 16)…",
+                    message = "No handshake through 162.159.192.1:2408. The network may block WARP's default addresses.",
+                ))
+                else -> ready
+            }
+        }
+    }
+}

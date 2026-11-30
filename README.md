@@ -10,7 +10,8 @@ addresses.
 
 Everything runs on your Mac: no servers, no accounts, no telemetry. It is not a VPN.
 
-A Windows version (preview) lives in [`windows/`](windows). See [Windows](#windows).
+A Windows version (preview) lives in [`windows/`](windows), and an Android app (WARP only) in
+[`android/`](android). See [Windows](#windows) and [Android](#android).
 
 ---
 
@@ -20,6 +21,7 @@ A Windows version (preview) lives in [`windows/`](windows). See [Windows](#windo
 - [Features](#features)
 - [Install](#install)
 - [Windows](#windows)
+- [Android](#android)
 - [Using it](#using-it)
 - [How it works](#how-it-works)
 - [Cloudflare WARP](#cloudflare-warp)
@@ -191,6 +193,43 @@ target\release\Splitwire.exe
 
 `target\release\splitwire-selftest.exe dist\ciadpi.exe` runs the same end-to-end check as CI. It
 changes your proxy settings and puts them back.
+
+---
+
+## Android
+
+An Android app lives in [`android/`](android). It does one thing: **Cloudflare WARP**, built
+in, on networks that block WARP's usual addresses. There's no ByeDPI bypass on Android. Needs
+Android 10 or later.
+
+- **One switch.** Tap the switch or the status card. The first time, Android asks once whether
+  Splitwire may run a VPN.
+- **Set up inside the app.** Accept Cloudflare's terms, then *Set up WARP* registers a device
+  with Cloudflare's client API. No account, and no WARP app needed. Registration tries each
+  address the API resolves to, because some networks block one of Cloudflare's ranges but not
+  the other.
+- **Find a working endpoint** tries WARP endpoints (addresses and ports) until one answers,
+  then keeps it. `188.114.97.1:854` is tried first.
+- **Test sites** are checked through WARP every 90 seconds while it's on.
+- **Excluded apps** (Settings) skip the VPN, for example banking apps.
+- **Shortcuts:** a Quick Settings tile (Settings → Shortcuts → Add, Android 13+), a pinned
+  home-screen switch, and *Turn on* / *Turn off* when you long-press the app icon.
+
+**How it connects.** The tunnel is WireGuard ([wireguard-android](https://git.zx2c4.com/wireguard-android)'s
+GoBackend). Cloudflare only answers WireGuard packets whose three "reserved" header bytes hold
+the device's `client_id` from registration, and sets those bytes in its replies too. Stock
+WireGuard sends zeros and drops such replies. So WireGuard sends to a small relay inside the app
+on `127.0.0.1`. The relay writes the client id into each outgoing packet, zeroes it in each
+reply, and talks to Cloudflare over a socket that bypasses the VPN. If the app dies, Android
+takes the VPN down and the phone goes direct.
+
+**Build from source.** Android Studio, or with the Android SDK installed:
+
+```sh
+cd android
+./gradlew :app:assembleDebug    # app/build/outputs/apk/debug/app-debug.apk
+./gradlew :app:testDebugUnitTest
+```
 
 ---
 
@@ -494,6 +533,13 @@ windows/          the Windows port, a Cargo workspace
   build-ciadpi.sh cross-compiles ciadpi.exe with mingw-w64 into windows/dist/
   README-Windows.txt  the read-me shipped in the zip
 .github/workflows/windows.yml  builds ciadpi.exe, tests, self-tests and packages the zip
+android/          the Android app (Kotlin, Jetpack Compose), WARP only
+  app/src/main/java/io/github/arpanz/splitwire/
+    Controller.kt   on/off and WARP jobs, one at a time; the UI state
+    warp/           registration, WireGuard tunnel, endpoint search, the reserved-bytes relay
+    check/          site checks and host-list parsing
+    vpn/ToggleTile.kt  the Quick Settings tile
+    ui/             Compose screens, theme, shortcuts
 ```
 
 No Xcode project: `build.sh` calls `swiftc` and `make` directly.
@@ -504,6 +550,8 @@ No Xcode project: `build.sh` calls `swiftc` and `make` directly.
 
 - [ByeDPI](https://github.com/hufrea/byedpi) by hufrea (MIT) does the actual bypass. It is bundled
   in the app as `ciadpi`, with its licence in `Contents/Resources/LICENSE-ByeDPI.txt`.
+- The Android app's tunnel is [wireguard-android](https://git.zx2c4.com/wireguard-android)'s
+  `tunnel` library (Apache 2.0), which bundles [wireguard-go](https://git.zx2c4.com/wireguard-go) (MIT).
 - Inspired by [Sidestep](https://github.com/Cosmic-Infinity/Sidestep) (Windows, GoodbyeDPI-based),
   whose idea of checking that the bypass actually works carried over here.
 - Splitwire is released under the [MIT License](LICENSE).

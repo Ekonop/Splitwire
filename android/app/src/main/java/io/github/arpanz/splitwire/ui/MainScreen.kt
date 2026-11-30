@@ -1,0 +1,576 @@
+package io.github.arpanz.splitwire.ui
+
+import android.os.Build
+import android.view.HapticFeedbackConstants
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.arpanz.splitwire.Phase
+import io.github.arpanz.splitwire.R
+import io.github.arpanz.splitwire.SiteResult
+import io.github.arpanz.splitwire.SplitwireApi
+import io.github.arpanz.splitwire.UiState
+import io.github.arpanz.splitwire.Verdict
+import kotlinx.coroutines.delay
+
+@Composable
+fun MainScreen(
+    state: UiState,
+    api: SplitwireApi,
+    onSetOn: (Boolean) -> Unit,
+    onAllowVpn: () -> Unit,
+    vpnDenied: Boolean,
+    onOpenSettings: () -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .padding(horizontal = 16.dp)
+            .padding(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        TopBar(onOpenSettings)
+        HeroCard(state, onSetOn, Modifier.entrance(0))
+
+        AnimatedVisibility(state.phase is Phase.Failed, enter = expandVertically(smooth()) + fadeIn(), exit = shrinkVertically(smooth()) + fadeOut()) {
+            val msg = (state.phase as? Phase.Failed)?.message.orEmpty()
+            Banner(AppIcons.Warning, msg, LocalStatusColors.current.bad) {
+                PillButton(onClick = { onSetOn(true) }, enabled = !state.busy) { Text(stringResource(R.string.try_again)) }
+            }
+        }
+        AnimatedVisibility(state.phase == Phase.NeedsPermission, enter = expandVertically(smooth()) + fadeIn(), exit = shrinkVertically(smooth()) + fadeOut()) {
+            Banner(
+                AppIcons.Info,
+                stringResource(if (vpnDenied) R.string.permission_denied else R.string.permission_text),
+                MaterialTheme.colorScheme.onSurface,
+            ) {
+                PillButton(onClick = onAllowVpn) { Text(stringResource(R.string.allow_vpn)) }
+            }
+        }
+
+        WarpCard(state, api, Modifier.entrance(1))
+        AnimatedVisibility(state.warpReady, enter = expandVertically(smooth()) + fadeIn(), exit = shrinkVertically(smooth()) + fadeOut()) {
+            SitesCard(state, onCheck = api::checkNow, Modifier.entrance(2))
+        }
+    }
+}
+
+@Composable
+private fun TopBar(onOpenSettings: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp, bottom = 4.dp, start = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.onSurface),
+            contentAlignment = Alignment.Center,
+        ) { Icon(AppIcons.Brand, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.surface) }
+        Spacer(Modifier.width(12.dp))
+        Text(
+            stringResource(R.string.app_name),
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = (-0.5).sp,
+        )
+        Spacer(Modifier.weight(1f))
+        Panel(onClick = onOpenSettings, radius = 22.dp, color = MaterialTheme.colorScheme.surfaceContainerLow) {
+            Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                Icon(AppIcons.Settings, stringResource(R.string.settings), Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurface)
+            }
+        }
+    }
+}
+
+@Composable
+private fun lookTint(look: Look): Color {
+    val s = LocalStatusColors.current
+    val c = MaterialTheme.colorScheme
+    return when (look) {
+        Look.OFF -> c.onSurfaceVariant
+        Look.BUSY, Look.BRAND -> c.onSurface
+        Look.GOOD -> s.good
+        Look.WARN -> s.warn
+        Look.BAD -> s.bad
+    }
+}
+
+@Composable
+private fun HeroCard(state: UiState, onSetOn: (Boolean) -> Unit, modifier: Modifier) {
+    val res = LocalResources.current
+    val look = state.look
+    val tint by animateColorAsState(lookTint(look), smooth(), label = "tint")
+    val checked = state.phase == Phase.On || state.phase == Phase.Starting
+    // Turning off is always allowed; turning WARP on needs terms accepted and a registered device.
+    val canToggle = !state.busy && state.phase != Phase.Stopping && (checked || state.warpReady)
+    val view = LocalView.current
+    val toggle = { on: Boolean ->
+        val feedback = if (Build.VERSION.SDK_INT >= 34) {
+            if (on) HapticFeedbackConstants.TOGGLE_ON else HapticFeedbackConstants.TOGGLE_OFF
+        } else HapticFeedbackConstants.CONTEXT_CLICK
+        view.performHapticFeedback(feedback)
+        onSetOn(on)
+    }
+    val headline = state.headline(res)
+    val switchDesc = res.getString(R.string.switch_desc, res.getString(R.string.mode_warp))
+
+    // The whole card is the switch's touch target.
+    Panel(onClick = { toggle(!checked) }, enabled = canToggle, modifier = modifier.fillMaxWidth(), radius = 32.dp) {
+        Column(Modifier.padding(20.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                StatusOrb(tint, live = look == Look.GOOD, busy = state.busy || state.phase == Phase.Starting) {
+                    StatusShield(look, tint, glyph = MaterialTheme.colorScheme.surfaceContainerLow, size = 38)
+                }
+                Spacer(Modifier.weight(1f))
+                SpringSwitch(
+                    checked = checked,
+                    onCheckedChange = toggle,
+                    enabled = canToggle,
+                    busy = state.busy,
+                    modifier = Modifier.semantics {
+                        contentDescription = switchDesc
+                        stateDescription = headline
+                    },
+                )
+            }
+            Spacer(Modifier.height(18.dp))
+            // Word roll: the new headline slides up into place.
+            AnimatedContent(
+                targetState = headline,
+                transitionSpec = {
+                    (slideInVertically(bouncy()) { it } + fadeIn()) togetherWith (slideOutVertically(smooth()) { -it } + fadeOut()) using
+                        SizeTransform(clip = true)
+                },
+                label = "headline",
+            ) { h ->
+                Text(
+                    h,
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = (-0.8).sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            AnimatedContent(state.subline(res), transitionSpec = { fadeIn(smooth()) togetherWith fadeOut(smooth()) }, label = "sub") { sub ->
+                Text(sub, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            AnimatedVisibility(
+                state.phase == Phase.On && state.warp.handshakeAgeSec != null,
+                enter = expandVertically(smooth()) + fadeIn(),
+                exit = shrinkVertically(smooth()) + fadeOut(),
+            ) {
+                Row(Modifier.padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    state.warp.handshakeAgeSec?.let {
+                        Chip(stringResource(R.string.chip_handshake, secondsText(res, it)))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Shield whose shape/glyph follows [look]; pops between states. */
+@Composable
+fun StatusShield(look: Look, tint: Color, glyph: Color, size: Int) {
+    AnimatedContent(
+        targetState = look,
+        transitionSpec = { (scaleIn(bouncy(), initialScale = 0.6f) + fadeIn()) togetherWith (scaleOut(smooth(), targetScale = 0.6f) + fadeOut()) },
+        label = "shield",
+    ) { l ->
+        Box(Modifier.size(size.dp), contentAlignment = Alignment.Center) {
+            val m = Modifier.size(size.dp)
+            when (l) {
+                Look.OFF -> Icon(AppIcons.ShieldOff, null, m, tint = tint)
+                Look.BUSY -> Icon(AppIcons.ShieldOutline, null, m, tint = tint)
+                Look.BRAND -> Icon(AppIcons.Brand, null, m, tint = tint)
+                Look.GOOD, Look.WARN, Look.BAD -> {
+                    Icon(AppIcons.Shield, null, m, tint = tint)
+                    val g = when (l) { Look.GOOD -> AppIcons.GlyphCheck; Look.WARN -> AppIcons.GlyphBang; else -> AppIcons.GlyphCross }
+                    Icon(g, null, m, tint = glyph)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun Banner(icon: ImageVector, text: String, color: Color, action: (@Composable () -> Unit)? = null) {
+    Panel(Modifier.fillMaxWidth(), radius = 24.dp, border = color.copy(alpha = 0.35f)) {
+        Row(Modifier.padding(start = 16.dp, end = 10.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(34.dp).clip(CircleShape).background(color.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+                Icon(icon, null, Modifier.size(18.dp), tint = color)
+            }
+            Spacer(Modifier.width(12.dp))
+            Text(
+                text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp),
+            )
+            action?.invoke()
+        }
+    }
+}
+
+@Composable
+fun SectionCard(
+    title: String,
+    modifier: Modifier = Modifier,
+    trailing: @Composable () -> Unit = {},
+    content: @Composable () -> Unit,
+) {
+    Panel(modifier.fillMaxWidth()) {
+        Column(Modifier.padding(start = 20.dp, end = 12.dp, top = 8.dp, bottom = 18.dp)) {
+            Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                SectionTitle(title, Modifier.weight(1f))
+                trailing()
+            }
+            Column(Modifier.padding(end = 8.dp)) { content() }
+        }
+    }
+}
+
+@Composable
+private fun SectionTitle(title: String, modifier: Modifier = Modifier) = Text(
+    title,
+    style = MaterialTheme.typography.titleMedium,
+    fontWeight = FontWeight.Bold,
+    letterSpacing = (-0.2).sp,
+    color = MaterialTheme.colorScheme.onSurface,
+    modifier = modifier,
+)
+
+// MARK: Test sites
+
+/** Collapsed to a one-line summary by default; tap the header to expand. */
+@Composable
+private fun SitesCard(state: UiState, onCheck: () -> Unit, modifier: Modifier) {
+    val on = state.phase == Phase.On
+    var open by rememberSaveable { mutableStateOf(false) }
+    // Expanding near the bottom of the screen scrolls the new rows into view.
+    val reveal = remember { BringIntoViewRequester() }
+    LaunchedEffect(open) {
+        if (open) { delay(120); reveal.bringIntoView() }
+    }
+    val s = LocalStatusColors.current
+    val c = MaterialTheme.colorScheme
+    val pass = state.passCount
+    val total = state.results.size
+    val (summary, summaryColor) = when {
+        !on -> stringResource(R.string.sites_summary_off) to c.onSurfaceVariant
+        total == 0 -> stringResource(R.string.sites_checking) to c.onSurfaceVariant
+        else -> stringResource(R.string.sites_summary, pass, total) to when (pass) {
+            total -> s.good
+            0 -> s.bad
+            else -> s.warn
+        }
+    }
+    Panel(modifier.fillMaxWidth()) {
+        Column {
+            Panel(
+                onClick = { open = !open },
+                radius = 28.dp,
+                color = Color.Transparent,
+                border = Color.Transparent,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    Modifier.heightIn(min = 64.dp).padding(start = 20.dp, end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SectionTitle(stringResource(R.string.test_sites))
+                    Spacer(Modifier.width(10.dp))
+                    AnimatedContent(summary, transitionSpec = { fadeIn(smooth()) togetherWith fadeOut(smooth()) }, label = "summary") {
+                        Chip(it, color = summaryColor, background = summaryColor.copy(alpha = 0.12f))
+                    }
+                    Spacer(Modifier.weight(1f))
+                    AnimatedVisibility(open && on, enter = fadeIn() + scaleIn(bouncy()), exit = fadeOut() + scaleOut(smooth())) {
+                        Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                            if (state.checking) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = c.onSurface)
+                            else IconButton(onClick = onCheck) {
+                                Icon(AppIcons.Refresh, stringResource(R.string.check_now), Modifier.size(20.dp))
+                            }
+                        }
+                    }
+                    Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                        SpringRotate(if (open) 90f else 0f) {
+                            Icon(AppIcons.ChevronRight, stringResource(R.string.expand), Modifier.size(22.dp), tint = c.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+            AnimatedVisibility(open, enter = expandVertically(smooth()) + fadeIn(smooth()), exit = shrinkVertically(smooth()) + fadeOut(smooth())) {
+                Column(Modifier.bringIntoViewRequester(reveal).padding(start = 20.dp, end = 20.dp, bottom = 16.dp)) {
+                    Hairline(Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(8.dp))
+                    val showResults = on && state.results.isNotEmpty()
+                    val pending = (on || state.phase == Phase.Starting) && !showResults
+                    if (showResults) state.results.forEachIndexed { i, r -> SiteRow(r.host, r, pending = false, Modifier.entrance(i)) }
+                    else state.sites.forEach { h -> SiteRow(h, null, pending) }
+                    if (on && state.lastCheck != null) {
+                        Spacer(Modifier.height(6.dp))
+                        AgoLabel(state.lastCheck)
+                    }
+                    if (!on && state.phase != Phase.Starting) {
+                        Spacer(Modifier.height(8.dp))
+                        Caption(stringResource(R.string.sites_hint_off))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** "40 s ago", re-rendered on its own every few seconds so the card doesn't recompose. */
+@Composable
+private fun AgoLabel(then: Long) {
+    val res = LocalResources.current
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(then) {
+        while (true) { now = System.currentTimeMillis(); delay(5_000) }
+    }
+    Caption(agoText(res, then, now))
+}
+
+@Composable
+private fun SiteRow(host: String, result: SiteResult?, pending: Boolean, modifier: Modifier = Modifier) {
+    val res = LocalResources.current
+    val s = LocalStatusColors.current
+    val color = when (result?.verdict) {
+        Verdict.PASS -> s.good
+        Verdict.BLOCKED -> s.bad
+        Verdict.UNREACHABLE -> s.warn
+        null -> MaterialTheme.colorScheme.outline
+    }
+    val label = when (result?.verdict) {
+        Verdict.PASS -> R.string.verdict_open
+        Verdict.BLOCKED -> R.string.verdict_blocked
+        Verdict.UNREACHABLE -> R.string.verdict_unreachable
+        null -> null
+    }?.let { stringResource(it) }
+    Row(
+        modifier
+            .fillMaxWidth()
+            .heightIn(min = 44.dp)
+            .semantics(mergeDescendants = true) {},
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+            when {
+                result != null -> Box(Modifier.size(10.dp).clip(CircleShape).background(color).semantics { contentDescription = label.orEmpty() })
+                pending -> CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.outline)
+                else -> Box(Modifier.size(10.dp).clip(CircleShape).background(color.copy(alpha = 0.4f)))
+            }
+        }
+        Spacer(Modifier.width(10.dp))
+        Text(
+            host,
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.Medium,
+            color = if (result == null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.MiddleEllipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (result != null) {
+            Spacer(Modifier.width(8.dp))
+            Text(
+                if (result.verdict == Verdict.PASS) label.orEmpty() else result.shortReason(res),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = color,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 140.dp),
+            )
+        }
+    }
+}
+
+// MARK: WARP
+
+@Composable
+private fun WarpCard(state: UiState, api: SplitwireApi, modifier: Modifier) {
+    val w = state.warp
+    val res = LocalResources.current
+    val s = LocalStatusColors.current
+    val c = MaterialTheme.colorScheme
+    SectionCard(title = stringResource(R.string.warp_title), modifier = modifier) {
+        AnimatedContent(
+            targetState = when {
+                !w.termsAccepted -> 0
+                !w.registered -> 1
+                else -> 2
+            },
+            transitionSpec = { (fadeIn(smooth()) + scaleIn(smooth(), initialScale = 0.96f)) togetherWith fadeOut(smooth()) using SizeTransform(clip = false) },
+            label = "warpStage",
+        ) { stage ->
+            Column {
+                when (stage) {
+                    0 -> {
+                        val text = buildAnnotatedString {
+                            append(stringResource(R.string.warp_terms_text))
+                            withLink(
+                                LinkAnnotation.Url(
+                                    stringResource(R.string.warp_terms_url),
+                                    TextLinkStyles(SpanStyle(color = c.onSurface, fontWeight = FontWeight.SemiBold, textDecoration = TextDecoration.Underline)),
+                                ),
+                            ) { append(stringResource(R.string.warp_terms_link)) }
+                            append(".")
+                        }
+                        Text(text, style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant)
+                        Spacer(Modifier.height(14.dp))
+                        PillButton(onClick = api::acceptWarpTerms) { Text(stringResource(R.string.accept), fontWeight = FontWeight.SemiBold) }
+                    }
+                    1 -> {
+                        WarpStatusRow(AppIcons.CloudOutline, c.onSurfaceVariant, w.busy ?: stringResource(R.string.warp_not_set_up), stringResource(R.string.warp_setup_detail), busy = w.busy != null)
+                        Spacer(Modifier.height(14.dp))
+                        PillButton(onClick = api::registerWarp, enabled = w.busy == null) {
+                            Text(stringResource(R.string.warp_set_up), fontWeight = FontWeight.SemiBold)
+                        }
+                        WarpMessage(w.message)
+                    }
+                    else -> {
+                        val connected = state.warpConnected
+                        val on = state.phase == Phase.On
+                        val (icon, color, title) = when {
+                            connected -> Triple(AppIcons.CloudDone, s.good, stringResource(R.string.warp_connected))
+                            on -> Triple(AppIcons.Cloud, s.warn, stringResource(R.string.warp_connecting))
+                            else -> Triple(AppIcons.CloudOutline, c.onSurfaceVariant, stringResource(R.string.warp_ready))
+                        }
+                        val endpoint = w.endpoint?.let { stringResource(R.string.warp_endpoint, it) } ?: stringResource(R.string.warp_endpoint_default)
+                        val detail = if (on) endpoint else endpoint + "\n" + stringResource(R.string.warp_ready_detail)
+                        WarpStatusRow(icon, color, title, detail, busy = false)
+                        Spacer(Modifier.height(14.dp))
+                        // Loading to done: the button morphs into a progress line while searching.
+                        AnimatedContent(
+                            targetState = w.busy,
+                            transitionSpec = { (fadeIn(smooth()) + scaleIn(bouncy(), initialScale = 0.92f)) togetherWith fadeOut(smooth()) using SizeTransform(clip = false) },
+                            label = "warpBusy",
+                        ) { busy ->
+                            if (busy != null) {
+                                Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                                    LinearProgressIndicator(
+                                        Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
+                                        color = c.onSurface, trackColor = c.surfaceContainerHighest,
+                                    )
+                                    Spacer(Modifier.height(10.dp))
+                                    Caption(busy)
+                                }
+                            } else {
+                                Column {
+                                    PillButton(onClick = api::findWarpEndpoint, primary = false) {
+                                        Icon(AppIcons.Search, null, Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(stringResource(R.string.warp_find), fontWeight = FontWeight.SemiBold)
+                                    }
+                                    Spacer(Modifier.height(10.dp))
+                                    Caption(stringResource(R.string.warp_find_hint))
+                                }
+                            }
+                        }
+                        WarpMessage(w.message)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WarpStatusRow(icon: ImageVector, color: Color, title: String, detail: String, busy: Boolean) {
+    val tint by animateColorAsState(color, smooth(), label = "warpTint")
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(tint.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+            if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onSurface)
+            else Icon(icon, null, Modifier.size(24.dp), tint = tint)
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+            Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun WarpMessage(message: String?) {
+    AnimatedVisibility(message != null, enter = expandVertically(smooth()) + fadeIn(), exit = shrinkVertically(smooth()) + fadeOut()) {
+        Column {
+            Spacer(Modifier.height(12.dp))
+            Banner(AppIcons.Warning, message.orEmpty(), LocalStatusColors.current.warn)
+        }
+    }
+}
