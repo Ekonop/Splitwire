@@ -96,6 +96,22 @@ func portIsFree(_ port: Int) -> Bool {
     return rc == 0
 }
 
+/// True if something accepts TCP connections on 127.0.0.1:port.
+func portListening(_ port: Int) -> Bool {
+    let fd = socket(AF_INET, SOCK_STREAM, 0)
+    guard fd >= 0 else { return false }
+    defer { close(fd) }
+    var addr = sockaddr_in()
+    addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    addr.sin_family = sa_family_t(AF_INET)
+    addr.sin_port = in_port_t(UInt16(port).bigEndian)
+    addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+    let rc = withUnsafePointer(to: &addr) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+    }
+    return rc == 0
+}
+
 func freePort(from start: Int, excluding: Set<Int> = []) -> Int {
     var p = start
     while p < start + 200 {
@@ -109,8 +125,13 @@ func freePort(from start: Int, excluding: Set<Int> = []) -> Int {
 
 /// One ciadpi child process, bound to 127.0.0.1 only. ciadpi ignores SIGTERM/SIGINT
 /// on macOS (its handler can't wake the kqueue loop), so it is stopped with SIGKILL.
+///
+/// Not thread-safe: call it only on `queue`, which is also where `onUnexpectedExit` runs.
+/// start() and stop() block for up to a few hundred ms (3 s worst case), so `queue` must
+/// never be the main queue.
 final class Engine {
     let binary: String
+    let queue: DispatchQueue
     private(set) var process: Process?
     private(set) var port = 0
     private(set) var flags = ""
@@ -124,11 +145,11 @@ final class Engine {
     private func recentTail(_ n: Int) -> [String] {
         recentLock.lock(); defer { recentLock.unlock() }; return Array(recent.suffix(n))
     }
-    /// Called on the main queue if the child exits without stop() being called.
+    /// Called on `queue` if the child exits without stop() being called.
     var onUnexpectedExit: ((String) -> Void)?
     var logLines = true
 
-    init(binary: String) { self.binary = binary }
+    init(binary: String, queue: DispatchQueue) { self.binary = binary; self.queue = queue }
 
     var isRunning: Bool { process?.isRunning ?? false }
 
@@ -163,7 +184,7 @@ final class Engine {
         exitSignal = exited
         p.terminationHandler = { [weak self] proc in
             exited.signal()
-            DispatchQueue.main.async {
+            self?.queue.async {
                 guard let self, self.process === proc else { return }
                 self.process = nil
                 if !self.stopping {
@@ -174,10 +195,11 @@ final class Engine {
         }
         try p.run()
         process = p
-        // Give it a moment to reject bad flags or a busy port.
-        for _ in 0..<8 {
-            usleep(50_000)
-            if !p.isRunning { break }
+        // Give it a moment to reject bad flags or a busy port. It parses its flags before
+        // it binds, so once the port answers the flags were accepted.
+        for _ in 0..<16 {
+            usleep(25_000)
+            if !p.isRunning || portListening(port) { break }
         }
         if !p.isRunning {
             stopping = true

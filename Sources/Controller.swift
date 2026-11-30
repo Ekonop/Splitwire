@@ -1,0 +1,456 @@
+import AppKit
+import ServiceManagement
+
+/// Owns ciadpi, the PAC server and the system proxy settings.
+///
+/// Threading: every step that touches ciadpi or `networksetup` runs on the serial `work`
+/// queue, so the main thread (and the UI) never waits on them. Jobs on `work` don't
+/// remember what the user clicked; they read `settings.wantOn` when they run and bring
+/// the system to that state ("reconcile"), so fast toggling always settles correctly.
+/// Results go back to the model with `DispatchQueue.main.async`, in queue order.
+/// `work` never waits on main, so main may `work.sync` (only done at quit).
+///
+/// The two safety orderings live inside single jobs: `owned` is written before any
+/// proxy setting changes, and shutdown is PAC to DIRECT, then restore, then stop ciadpi.
+final class Controller {
+    let model: AppModel
+    let settings = Settings()
+    let pac = PACServer()
+    let work = DispatchQueue(label: "splitwire.work", qos: .userInitiated)
+    let engine: Engine
+    let ciadpiPath: String
+    /// Set by the app delegate.
+    var openSettings: (() -> Void)?
+
+    // work-queue only
+    private var terminating = false
+
+    // main only
+    private var checkTimer: Timer?
+    private var warpTimer: Timer?
+    private var warpRefreshing = false
+
+    init(model: AppModel) {
+        self.model = model
+        ciadpiPath = Bundle.main.resourceURL!.appendingPathComponent("ciadpi").path
+        engine = Engine(binary: ciadpiPath, queue: work)
+        model.controller = self
+    }
+
+    // MARK: Launch / quit (main)
+
+    func launch() {
+        engine.onUnexpectedExit = { [weak self] msg in self?.engineDied(msg) }
+        pac.onFailure = { [weak self] msg in self?.work.async { self?.pacFailed(msg) } }
+        do { try pac.start(preferredPort: Defaults.pacPort) }
+        catch { Log.write("PAC server failed: \(error)") }
+        pac.update(socksPort: nil, domains: [])
+
+        model.flags = settings.flags
+        model.sites = settings.sites
+        model.routed = settings.routed
+        model.onlyRouted = settings.onlyRouted
+        refreshLogin()
+
+        work.async { self.recoverFromCrash() }
+        if settings.wantOn { setWanted(true) }
+
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8) { self?.check(direct: false) }
+        }
+        checkTimer = Timer.scheduledTimer(withTimeInterval: 90, repeats: true) { [weak self] _ in
+            self?.check(direct: false)
+        }
+        refreshWarp()
+    }
+
+    /// Restores everything before the app exits. Blocks until queued work is done.
+    func terminate() {
+        work.sync {
+            terminating = true
+            shutdownBypass()
+        }
+    }
+
+    // MARK: On / off
+
+    /// Main. Records what the user wants and queues a job to make it so.
+    func setWanted(_ on: Bool) {
+        settings.wantOn = on
+        model.wantOn = on
+        if on {
+            model.phase = .starting
+            model.note = nil
+            model.results = []
+        } else {
+            model.phase = .stopping
+        }
+        enqueue { self.reconcile() }
+    }
+
+    /// Main. Runs `job` on `work`, keeping `model.pending` up to date for the spinner.
+    private func enqueue(_ job: @escaping () -> Void) {
+        model.pending += 1
+        work.async {
+            job()
+            DispatchQueue.main.async { self.model.pending -= 1 }
+        }
+    }
+
+    /// Work. Brings ciadpi and the proxy settings to `settings.wantOn`.
+    private func reconcile() {
+        guard !terminating else { return }
+        if settings.wantOn {
+            if engine.isRunning { publish(.on); return }
+            startBypass()
+        } else {
+            shutdownBypass()
+            publish(.off)
+        }
+    }
+
+    /// Work. Undo whatever an earlier run left behind if it was killed or crashed.
+    private func recoverFromCrash() {
+        Engine.killOrphans(binary: ciadpiPath)
+        guard !settings.owned.isEmpty else { return }
+        Log.write("restoring proxy settings left by an earlier run")
+        restoreOwned()
+    }
+
+    /// Work.
+    private func startBypass() {
+        let port = freePort(from: Defaults.socksPort, excluding: [pac.port])
+        do {
+            try engine.start(flags: settings.flags, port: port)
+        } catch {
+            fail(error.localizedDescription)
+            return
+        }
+        Log.write("ciadpi started on 127.0.0.1:\(port) with: \(settings.flags)")
+        if let f = pac.failure { fail(f); return }
+        applyPAC(socksPort: port)
+
+        // Point every hardware network service at our PAC URL; remember what was there
+        // (never our own URL: that would make "restore" re-enable us).
+        var owned = settings.owned
+        let services = SystemProxy.hardwareServices()
+        for s in services where owned[s] == nil {
+            var prev = SystemProxy.get(s)
+            if PACServer.isOurs(prev.url) { prev = AutoProxyState(url: nil, enabled: false) }
+            owned[s] = prev
+        }
+        settings.owned = owned
+        let url = pac.url
+        var failedServices: [String] = []
+        for s in services where !SystemProxy.set(s, url: url) { failedServices.append(s) }
+        if !failedServices.isEmpty { Log.write("could not set proxy on: \(failedServices.joined(separator: ", "))") }
+        Log.write("proxy auto-config set on: \(services.joined(separator: ", "))")
+
+        var note: String?
+        if let iface = SystemProxy.defaultInterface(), iface.hasPrefix("utun") {
+            note = "A VPN carries all traffic (\(iface)), so the bypass may not apply."
+        }
+        // ciadpi may have died while the settings were being changed.
+        guard engine.isRunning else { fail("ciadpi stopped while starting"); return }
+        publish(.on, note: note)
+    }
+
+    /// Work. PAC to DIRECT first, then settings back, then the engine: never a moment where
+    /// macOS is pointed at a dead proxy.
+    private func shutdownBypass() {
+        pac.update(socksPort: nil, domains: [])
+        restoreOwned()
+        let wasRunning = engine.isRunning
+        engine.stop()   // also when ciadpi already died, so its exit isn't reported as a failure
+        if wasRunning { Log.write("ciadpi stopped") }
+    }
+
+    /// Work. Puts every service we changed back; keeps the ones that failed for next time.
+    private func restoreOwned() {
+        var owned = settings.owned
+        guard !owned.isEmpty else { return }
+        for (service, prev) in owned {
+            if SystemProxy.restore(service, to: prev) {
+                owned[service] = nil
+                Log.write("proxy settings restored on \(service)")
+            } else {
+                Log.write("could not restore proxy settings on \(service); will retry")
+            }
+        }
+        settings.owned = owned
+    }
+
+    /// Work. Updates the PAC script; when it changed and the bypass is on, points the
+    /// services at the new versioned URL so nothing keeps using a cached copy.
+    private func applyPAC(socksPort: Int?) {
+        let domains = settings.onlyRouted ? settings.routed : []
+        guard pac.update(socksPort: socksPort, domains: domains), socksPort != nil else { return }
+        let url = pac.url
+        for s in settings.owned.keys where !SystemProxy.set(s, url: url) {
+            Log.write("could not update proxy auto-config on \(s)")
+        }
+    }
+
+    /// Work.
+    private func fail(_ msg: String) {
+        Log.write("error: \(msg)")
+        shutdownBypass()
+        publish(.failed(msg))
+    }
+
+    /// Work (Engine calls it there).
+    private func engineDied(_ msg: String) {
+        guard !terminating else { return }
+        Log.write(msg)
+        fail(msg)
+    }
+
+    /// Work.
+    private func pacFailed(_ msg: String) {
+        guard !terminating, engine.isRunning else { Log.write(msg); return }
+        fail(msg)
+    }
+
+    /// Work. Sends the new phase to the UI; starts a check when it's on.
+    private func publish(_ phase: Phase, note: String? = nil) {
+        let port = phase == .on ? engine.port : nil
+        DispatchQueue.main.async {
+            let m = self.model
+            if phase == .on && (m.phase != .on || m.activePort != port) { m.session += 1 }
+            m.phase = phase
+            m.activePort = port
+            if phase == .on {
+                if note != nil { m.note = note }
+                if m.results.isEmpty { self.check(direct: false) }
+            } else {
+                m.results = []
+                m.directResults = []
+                m.lastCheck = nil
+                if phase == .off { m.note = nil }
+            }
+        }
+    }
+
+    // MARK: Health check (main)
+
+    func check(direct: Bool) {
+        let m = model
+        guard m.phase == .on, !m.checking, let port = m.activePort else { return }
+        m.checking = true
+        let session = m.session
+        let sites = settings.sites
+        let pacURL = pac.url
+        DispatchQueue.global(qos: .userInitiated).async {
+            // Is macOS actually being told to use the proxy? (Fetch the PAC as macOS would.)
+            let served = run("/usr/bin/curl", ["-s", "--max-time", "3", pacURL]).out
+            let pacOK = served.contains("127.0.0.1:\(port)")
+            let via = probeAll(sites, socksPort: port)
+            let dir = direct ? probeAll(sites, socksPort: nil) : nil
+            DispatchQueue.main.async {
+                m.checking = false
+                // A check from an earlier on/off session says nothing about this one.
+                guard m.phase == .on, m.session == session else {
+                    if m.phase == .on, m.results.isEmpty { self.check(direct: false) }
+                    return
+                }
+                if !pacOK {
+                    self.work.async {
+                        guard self.engine.isRunning, self.engine.port == port else { return }
+                        self.fail("the proxy auto-config file is not being served")
+                    }
+                    return
+                }
+                m.results = via
+                if let dir { m.directResults = dir }
+                m.lastCheck = Date()
+                Log.write("check: " + via.map { "\($0.host)=\($0.verdict)" }.joined(separator: " "))
+            }
+        }
+    }
+
+    // MARK: Settings (main)
+
+    func saveFlags(_ text: String) {
+        let new = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let flags = new.isEmpty ? Defaults.flags : new
+        model.flagsError = nil
+        model.validatingFlags = true
+        // Validate with a throwaway ciadpi, never the running one. On `work`, so picking
+        // its port can't race a turn-on.
+        work.async {
+            let test = Engine(binary: self.ciadpiPath, queue: self.work)
+            test.logLines = false
+            var error: String?
+            do {
+                let busy: Set<Int> = self.engine.isRunning ? [self.engine.port, self.pac.port] : [self.pac.port]
+                try test.start(flags: flags, port: freePort(from: 19600, excluding: busy))
+                test.stop()
+            } catch let e { error = e.localizedDescription }
+            DispatchQueue.main.async {
+                self.model.validatingFlags = false
+                if let error { self.model.flagsError = error; return }
+                self.settings.flags = flags
+                self.model.flags = flags
+                self.restartEngine()
+            }
+        }
+    }
+
+    func saveSites(_ text: String) {
+        let list = parseHosts(text)
+        settings.sites = list.isEmpty ? Defaults.sites : list
+        model.sites = settings.sites
+        model.results = []
+        model.directResults = []
+        check(direct: false)
+    }
+
+    func saveRouted(_ text: String) {
+        let list = parseHosts(text)
+        settings.routed = list.isEmpty ? Defaults.routed : list
+        model.routed = settings.routed
+        updateRouting()
+    }
+
+    func setOnlyRouted(_ on: Bool) {
+        settings.onlyRouted = on
+        model.onlyRouted = on
+        updateRouting()
+    }
+
+    private func parseHosts(_ text: String) -> [String] {
+        var seen = Set<String>()
+        return text.split(whereSeparator: { $0 == "\n" || $0 == "," || $0 == " " })
+            .compactMap { normalizeHost(String($0)) }
+            .filter { seen.insert($0).inserted }
+    }
+
+    private func updateRouting() {
+        enqueue {
+            guard self.engine.isRunning else { return }
+            self.applyPAC(socksPort: self.engine.port)
+        }
+    }
+
+    /// Restarts ciadpi with new flags, keeping the proxy settings (or turns on after a failure).
+    private func restartEngine() {
+        guard model.wantOn else { return }
+        if model.phase != .on { setWanted(true); return }
+        model.results = []
+        enqueue {
+            guard !self.terminating, self.settings.wantOn else { return }
+            guard self.engine.isRunning else { self.startBypass(); return }
+            do {
+                try self.engine.start(flags: self.settings.flags, port: self.engine.port)
+                Log.write("ciadpi restarted with: \(self.settings.flags)")
+                self.applyPAC(socksPort: self.engine.port)
+                self.publish(.on)
+            } catch { self.fail(error.localizedDescription) }
+        }
+    }
+
+    // MARK: Open at Login (main)
+
+    func refreshLogin() {
+        model.loginEnabled = SMAppService.mainApp.status == .enabled
+        if SMAppService.mainApp.status == .requiresApproval {
+            model.loginMessage = "Waiting for approval in System Settings > General > Login Items."
+        } else if model.loginMessage?.hasPrefix("Waiting") == true {
+            model.loginMessage = nil
+        }
+    }
+
+    func setLogin(_ on: Bool) {
+        let svc = SMAppService.mainApp
+        model.loginMessage = nil
+        do {
+            if on {
+                try svc.register()
+                if svc.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+            } else {
+                try svc.unregister()
+            }
+        } catch {
+            model.loginMessage = "Could not change it: \(error.localizedDescription)"
+        }
+        refreshLogin()
+    }
+
+    // MARK: WARP (main; jobs on a global queue, never on `work`)
+
+    /// Reads WARP's state off the main thread. The endpoint override only changes when we
+    /// change it (or the user does in a terminal), so it is read on open and after actions.
+    func refreshWarp(endpoint: Bool = true) {
+        guard model.warpInstalled, !warpRefreshing else { return }
+        warpRefreshing = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let st = Warp.status()
+            let ep = endpoint ? Warp.endpointOverride() : nil
+            DispatchQueue.main.async {
+                self.warpRefreshing = false
+                self.model.warpStatus = st
+                if endpoint { self.model.warpEndpoint = ep }
+                self.model.warpLoaded = true
+            }
+        }
+    }
+
+    /// Polls WARP while the popover is open so its state is live.
+    func popoverVisible(_ visible: Bool) {
+        warpTimer?.invalidate()
+        warpTimer = nil
+        refreshLogin()
+        guard visible else { return }
+        refreshWarp()
+        warpTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.refreshWarp(endpoint: false) }
+    }
+
+    /// Connects with the current endpoint override; if there is none, or it doesn't connect
+    /// within 14 s, searches for a working endpoint.
+    func warpConnect() {
+        runWarp("Connecting…") { progress in
+            if Warp.endpointOverride() != nil {
+                Warp.connect()
+                if Warp.waitConnected(14) { Log.write("WARP connected with the saved endpoint"); return true }
+                Log.write("WARP did not connect with the saved endpoint; searching")
+            }
+            return self.search(progress)
+        }
+    }
+
+    func warpFind() {
+        runWarp("Finding an endpoint…") { progress in self.search(progress) }
+    }
+
+    func warpDisconnect() {
+        runWarp("Disconnecting…") { _ in Warp.disconnect(); return true }
+    }
+
+    private func search(_ progress: @escaping (String) -> Void) -> Bool {
+        let n = min(16, Warp.candidates.count)
+        return Warp.findEndpoint(maxTries: n) { i, ep in progress("Trying \(ep) (\(i) of \(n))…") } != nil
+    }
+
+    private func runWarp(_ start: String, _ job: @escaping (@escaping (String) -> Void) -> Bool) {
+        guard model.warpBusy == nil else { return }
+        model.warpBusy = start
+        model.warpMessage = nil
+        let progress: (String) -> Void = { text in DispatchQueue.main.async { self.model.warpBusy = text } }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let ok = job(progress)
+            DispatchQueue.main.async {
+                self.model.warpBusy = nil
+                self.refreshWarp()
+                if !ok {
+                    self.model.warpMessage = "No endpoint got through. The network seems to block WARP by address; Show Log lists the ones tried."
+                }
+                self.check(direct: false)
+            }
+        }
+    }
+
+    // MARK: Misc (main)
+
+    func showLog() { NSWorkspace.shared.open(Log.url) }
+    func quit() { NSApp.terminate(nil) }
+}

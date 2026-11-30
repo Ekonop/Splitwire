@@ -18,11 +18,16 @@ final class PACServer {
     private(set) var port: Int = 0
     /// Bumped whenever the script changes, so the URL changes too and nothing keeps a stale copy.
     private(set) var version = 0
-    /// Set (on the main queue) if the listener fails; macOS then goes direct.
-    private(set) var failure: String?
+    private var _failure: String?
+    /// Set if the listener fails; macOS then goes direct. Readable from any thread.
+    var failure: String? { lock.lock(); defer { lock.unlock() }; return _failure }
+    /// Called on the main queue when the listener fails.
     var onFailure: ((String) -> Void)?
 
-    var url: String { "http://127.0.0.1:\(port)/splitwire.pac?v=\(version)" }
+    var url: String {
+        lock.lock(); defer { lock.unlock() }
+        return "http://127.0.0.1:\(port)/splitwire.pac?v=\(version)"
+    }
 
     /// True for any URL this app ever set, whatever the version or port. The path is
     /// distinctive so another local tool's proxy.pac is never mistaken for ours.
@@ -48,7 +53,9 @@ final class PACServer {
             default: break
             }
             if let msg {
-                DispatchQueue.main.async { self?.failure = msg; self?.onFailure?(msg) }
+                guard let self else { return }
+                self.lock.lock(); self._failure = msg; self.lock.unlock()
+                DispatchQueue.main.async { self.onFailure?(msg) }
             }
         }
         l.start(queue: queue)

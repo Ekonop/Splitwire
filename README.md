@@ -58,7 +58,11 @@ curl -sk -o /dev/null -w '%{http_code}\n' --resolve www.example.com:443:$IP http
 
 ## Features
 
-- **One click on/off** from the menu bar. The icon shows the state at a glance:
+- **A panel, not a menu.** Click the shield for a panel with an on/off switch, every test
+  site's result, Cloudflare WARP's state and its controls. It updates live while open, and nothing
+  in it waits on a slow command: switching on or off, checks and WARP all run in the background.
+  Right-click the shield for a short menu (Turn On/Off, Check Now, Settings, Quit).
+- **The icon shows the state at a glance:**
   - `shield.slash`: off
   - `checkmark.shield`: on, all test sites open
   - `exclamationmark.shield`: on, some blocked
@@ -99,7 +103,7 @@ open ~/Applications/Splitwire.app
 - If you cloned without `--recursive`, the script fetches the ByeDPI submodule itself.
 - `install` copies the app to `~/Applications`, quitting a running copy first.
 
-Then click the shield in the menu bar and choose **Turn On**.
+Then click the shield in the menu bar and flip the switch.
 
 > Used the earlier build called **ByeDPI Bar**? Quit it and delete it first, so two apps don't
 > manage the proxy settings at once. Splitwire recognises and cleans up the settings it left.
@@ -108,20 +112,29 @@ Then click the shield in the menu bar and choose **Turn On**.
 
 ## Using it
 
-| Menu item | What it does |
+Click the shield in the menu bar to open the panel:
+
+| Part | What it does |
 |---|---|
-| Status line + site list | Whether the bypass is on, how many test sites are open, why the others failed, when it last checked |
-| **Turn On / Turn Off** (⌘T) | Starts ByeDPI and points macOS at it, or puts everything back |
-| **Check Now** (⌘R) | Checks the test sites now, also without the bypass, and notes sites that would open anyway |
-| **WARP: …** | WARP's state, shown when the WARP client is installed |
-| **Connect / Disconnect WARP** | See [Cloudflare WARP](#cloudflare-warp) |
-| **Find Working WARP Endpoint** | Tries WARP endpoints until one connects |
-| **Edit Flags…** | ByeDPI options. Empty = default. Bad flags are rejected before use |
-| **Edit Test Sites…** | The sites checked every 90 s. Use ones that are blocked on your network |
-| **Route Only Listed Domains** | Off (default): all web traffic goes through ByeDPI. On: only the listed domains |
-| **Edit Routed Domains…** | The list for the option above. Subdomains included |
-| **Open at Login** | Starts Splitwire when you log in. If it was on when you quit, it turns the bypass back on |
-| **Show Log** | Opens `~/Library/Logs/Splitwire.log` |
+| Header + switch (⌘T) | Whether the bypass is on and how many test sites open. The switch starts ByeDPI and points macOS at it, or puts everything back |
+| **Test sites** | ✓ open, ✗ blocked (with the reason) or – unreachable, for each test site, and when they were last checked. The ↻ button (⌘R) checks now, also without the bypass, and marks sites that would open anyway |
+| **Cloudflare WARP** | WARP's state and endpoint, **Connect / Disconnect**, and **Find a working endpoint**. Shown when the WARP client is installed. See [Cloudflare WARP](#cloudflare-warp) |
+| **Settings…** (⌘,) | Opens the Settings window (below) |
+| **Log** | Opens `~/Library/Logs/Splitwire.log` |
+| **Quit** (⌘Q) | Quits and restores your proxy settings |
+
+If something goes wrong, the panel says what, with **Try Again**. Right-click the shield for a
+short menu with Turn On/Off, Check Now, Settings and Quit.
+
+**Settings** has three tabs:
+
+| Tab | What's there |
+|---|---|
+| **General** | **Open at Login** (if the bypass was on when you quit, it turns back on). **Route through ByeDPI**: all web traffic (default) or only the listed domains. **ByeDPI flags**: empty = default; new flags are test-run and rejected with ByeDPI's own error if they don't work |
+| **Test Sites** | The sites checked every 90 s. Use ones that are blocked on your network |
+| **Routed Domains** | The list used by "only listed domains". Subdomains included |
+
+The text boxes don't do smart dashes or quotes, so `--tlsrec` stays `--tlsrec`.
 
 ---
 
@@ -196,7 +209,7 @@ at all on the current network.
 
 ## Cloudflare WARP
 
-If the [WARP client](https://one.one.one.one/) is installed (`warp-cli`), the menu shows its state
+If the [WARP client](https://one.one.one.one/) is installed (`warp-cli`), the panel shows its state
 and three actions.
 
 **Why it helps:** WARP tunnels everything to Cloudflare, so the firewall sees neither names nor
@@ -234,7 +247,7 @@ Splitwire never accepts Cloudflare's terms for you. Set WARP up once in its own 
 `store.steampowered.com`, `steamcommunity.com`, `epicgames.com`, `gog.com`, `discord.com`,
 `www.reddit.com`.
 
-**Routed domains** (used only with *Route Only Listed Domains*, editable; subdomains included):
+**Routed domains** (used only when routing is set to *only listed domains*, editable in Settings; subdomains included):
 
 | Group | Domains |
 |---|---|
@@ -245,7 +258,7 @@ Splitwire never accepts Cloudflare's terms for you. Set WARP up once in its own 
 | Mods | nexusmods.com, moddb.com |
 | Chat and communities | discord.com, discord.gg, discordapp.com, discordapp.net, discord.media, reddit.com, redd.it, redditmedia.com, redditstatic.com, telegram.org, t.me, twitch.tv, ttvnw.net |
 
-With *Route Only Listed Domains* off (the default), **all** web traffic goes through ByeDPI, so
+With routing set to *all web traffic* (the default), **all** web traffic goes through ByeDPI, so
 unlisted blocked sites work too. Turn it on if you'd rather leave everything else untouched.
 
 ---
@@ -265,7 +278,7 @@ Default:
 | `--tlsrec 1:30:1+s` | Split into many small records around the name |
 | `--tlsrec 1+s -d 1+s` | Split the record, then send the TCP pieces out of order |
 
-Other things worth trying (**Edit Flags…**):
+Other things worth trying (**Settings → General → ByeDPI flags**):
 
 ```
 --tlsrec 1+s
@@ -310,7 +323,7 @@ you what works on yours.
   its default "use system proxy settings"), and most apps built on Apple's networking. Game
   launchers (Steam, Epic) and their downloads may ignore it. WARP covers everything.
 - **A VPN that carries all traffic** (for example a full-tunnel corporate VPN) takes precedence; the
-  menu says so.
+  panel says so.
 - Chrome may keep going direct for a few minutes after the proxy was briefly unavailable.
 - Tested on macOS 26 on Apple Silicon. The Intel build compiles but hasn't been run on an Intel Mac.
 
@@ -318,7 +331,7 @@ you what works on yours.
 
 ## Troubleshooting
 
-**A site still won't load.** Open the menu and check its line. ✗ means splitting didn't fool the
+**A site still won't load.** Open the panel and check its line. ✗ means splitting didn't fool the
 firewall this time: try **Check Now** again in a minute, try other [flags](#flags), or connect
 [WARP](#cloudflare-warp). – means an IP block.
 
@@ -341,7 +354,7 @@ for the list tried. You can try others by hand: `warp-cli tunnel endpoint set IP
 **Open at Login asks for approval.** Allow Splitwire in *System Settings → General → Login
 Items*. After rebuilding, check the tick again: the new build has a new signature.
 
-**Logs:** menu → *Show Log*, or `~/Library/Logs/Splitwire.log`.
+**Logs:** panel → *Log*, or `~/Library/Logs/Splitwire.log`.
 
 ---
 
@@ -362,8 +375,8 @@ Items*. After rebuilding, check the tick again: the new build has a new signatur
 
 ## Uninstall
 
-1. Menu → untick **Open at Login**.
-2. Menu → **Quit Splitwire**. This restores your proxy settings.
+1. Settings → General → turn off **Open at Login**.
+2. Panel → **Quit**. This restores your proxy settings.
 3. Remove the app and its preferences:
 
 ```sh
@@ -379,7 +392,11 @@ warp-cli tunnel endpoint reset   # only if you used the WARP endpoint search
 
 ```
 Sources/
-  main.swift      menu bar app: state, menu, on/off, health check, dialogs
+  main.swift      app delegate: status item, panel (popover), Settings window, signals
+  Model.swift     settings (UserDefaults) and the observable UI state
+  Controller.swift  on/off, restore, health check, WARP jobs; slow work on a serial queue
+  Views.swift     SwiftUI panel and Settings panes
+  Snapshot.swift  `Splitwire --snapshot <dir>` renders the UI to PNGs, for development
   Proxy.swift     PAC server (Network framework) and networksetup wrapper
   Support.swift   ciadpi process (SIGKILL, orphan cleanup), probes, log, helpers
   Warp.swift      warp-cli wrapper and endpoint search
