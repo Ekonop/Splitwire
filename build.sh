@@ -39,6 +39,7 @@ lipo -create build/Splitwire-* -output "$APP/Contents/MacOS/Splitwire"
 
 cp Info.plist "$APP/Contents/Info.plist"
 cp build/byedpi/ciadpi "$APP/Contents/Resources/ciadpi"
+cp brand/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp "$SRC/LICENSE" "$APP/Contents/Resources/LICENSE-ByeDPI.txt"
 cp LICENSE "$APP/Contents/Resources/LICENSE.txt"
 chmod 755 "$APP/Contents/Resources/ciadpi"

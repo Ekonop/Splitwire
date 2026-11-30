@@ -49,11 +49,16 @@ extension Verdict {
 }
 
 extension AppModel {
-    /// Menu bar symbol: WARP first, then the bypass.
-    var symbol: String {
-        if warpOn { return "checkmark.shield.fill" }
-        if warpBusy != nil && warpWanted || warpStatus == "Connecting" { return "shield" }
-        return bypassSymbol
+    /// Menu bar mark: WARP first, then the bypass. Filled when something is on and working,
+    /// outline when off or busy, a dot when sites are blocked or the bypass failed.
+    var menuMark: Brand.Style {
+        if warpOn { return .filled }
+        if warpBusy != nil && warpWanted || warpStatus == "Connecting" { return .outline }
+        switch phase {
+        case .off, .starting, .stopping: return .outline
+        case .failed: return .alert
+        case .on: return results.isEmpty || passCount == results.count ? .filled : .alert
+        }
     }
 
     var bypassSymbol: String {
@@ -345,8 +350,8 @@ struct PopoverView: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Image(systemName: "checkmark.shield.fill")
-                .font(.system(size: 11, weight: .bold))
+            BrandMark()
+                .frame(width: 14, height: 14)
                 .foregroundStyle(Palette.bg)
                 .frame(width: 22, height: 22)
                 .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Palette.ink))

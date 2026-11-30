@@ -91,11 +91,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// Reads the model on the next run-loop pass (objectWillChange fires before the change).
     func refreshIcon() {
         guard let button = statusItem?.button else { return }
-        let key = "\(model.symbol)|\(model.tooltip)|\(model.allOff)"
+        let key = "\(model.menuMark)|\(model.tooltip)|\(model.allOff)"
         guard key != iconKey else { return }
         iconKey = key
-        let img = NSImage(systemSymbolName: model.symbol, accessibilityDescription: model.tooltip)
-        img?.isTemplate = true
+        let img = Brand.image(model.menuMark)
+        img.accessibilityDescription = model.tooltip
         button.image = img
         button.toolTip = model.tooltip
         button.appearsDisabled = model.allOff

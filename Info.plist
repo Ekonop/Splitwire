@@ -6,6 +6,8 @@
 	<string>Splitwire</string>
 	<key>CFBundleDisplayName</key>
 	<string>Splitwire</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>io.github.arpanz.splitwire</string>
 	<key>CFBundleExecutable</key>
