@@ -18,17 +18,17 @@ import java.nio.channels.DatagramChannel
  * So WireGuard talks to this relay on 127.0.0.1:[port] instead of the endpoint. Outgoing
  * packets get the client id written into bytes 1..3 (WireGuard computed MAC1 over zeros, which
  * is what the server checks, as with the official client); incoming packets get those bytes
- * zeroed. Only WireGuard's own port ([wgPort]) is served. The outbound socket is protected from
+ * zeroed. Only WireGuard's own port (given to [start]) is served. The outbound socket is protected from
  * the VPN and unconnected, so it follows the default network across Wi-Fi/mobile handovers.
  */
 class WarpRelay(
     private val reserved: ByteArray,
-    private val wgPort: Int,
     private val target: InetSocketAddress,
 ) : Closeable {
     private val local = DatagramChannel.open().bind(InetSocketAddress(LOOPBACK, 0))
-    private val remote = DatagramChannel.open()
-    private val wg = InetSocketAddress(LOOPBACK, wgPort)
+    private val remote = DatagramChannel.open().bind(null)
+    @Volatile private var wgPort = 0
+    private lateinit var wg: InetSocketAddress
 
     /** The relay's port on 127.0.0.1: WireGuard's endpoint. */
     val port: Int = (local.localAddress as InetSocketAddress).port
@@ -42,8 +42,9 @@ class WarpRelay(
      * may) and starts relaying. False if Android refused to protect the socket: then the
      * packets would loop into the tunnel itself.
      */
-    fun start(): Boolean {
-        remote.bind(null)
+    fun start(wgPort: Int): Boolean {
+        this.wgPort = wgPort
+        wg = InetSocketAddress(LOOPBACK, wgPort)
         if (!Protector().protect(remote.socket())) {
             Log.e(TAG, "relay: could not protect the outbound socket")
             return false

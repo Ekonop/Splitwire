@@ -39,7 +39,9 @@ class MainActivity : ComponentActivity() {
             "apps" -> Screen.Apps
             else -> Screen.Main
         }
-        if (savedInstanceState == null) command = intent.action
+        // Not when reopened from Recents: the task's first intent would run the shortcut again.
+        val fromHistory = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        if (savedInstanceState == null && !fromHistory) command = intent.action
         setContent {
             SplitwireApp(api, demo = demo != null, initialScreen = screen, command = command, onCommandDone = { command = null })
         }

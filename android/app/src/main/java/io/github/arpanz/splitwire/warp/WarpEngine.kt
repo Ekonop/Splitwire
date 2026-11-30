@@ -37,6 +37,8 @@ interface WarpEngine {
      * Usually runs on the main thread: don't call blocking engine methods from it, post them.
      */
     fun setOnTunnelDown(listener: (() -> Unit)?) {}
+    /** Why the last [findEndpoint] gave up before trying every endpoint (e.g. consent lost); null if it didn't. */
+    fun lastSearchError(): String? = null
 
     companion object {
         fun create(context: Context): WarpEngine = WarpEngineImpl.get(context)

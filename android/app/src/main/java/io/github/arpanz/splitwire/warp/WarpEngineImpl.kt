@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.VpnService
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
@@ -22,6 +23,7 @@ import com.wireguard.crypto.KeyPair
 import io.github.arpanz.splitwire.Defaults
 import java.io.IOException
 import java.net.Inet6Address
+import java.util.concurrent.atomic.AtomicReference
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -61,7 +63,9 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
     /** Peer key of the running tunnel, for its statistics. */
     @Volatile private var peerKey: Key? = null
     /** The reserved-bytes relay of the current tunnel, if any. */
-    @Volatile private var relay: WarpRelay? = null
+    private val relay = AtomicReference<WarpRelay?>(null)
+    /** Why the last [findEndpoint] stopped early (not "no handshake"); null if it didn't. */
+    @Volatile private var searchError: String? = null
     /** elapsedRealtime of the last DOWN; the next UP waits for that VPN to be gone. */
     @Volatile private var lastDownAt = 0L
 
@@ -76,6 +80,7 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
             // Only a tunnel we reported up going down on its own (VPN revoked, another VPN started).
             if (newState == Tunnel.State.DOWN && reporting) {
                 reporting = false
+                closeRelay()
                 onTunnelDown?.let { runCatching(it).onFailure { e -> Log.w(TAG, "onTunnelDown failed", e) } }
             }
         }
@@ -88,6 +93,8 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
     override fun savedEndpoint(): String? = prefs.getString(K_ENDPOINT, null)
 
     override fun setOnTunnelDown(listener: (() -> Unit)?) { onTunnelDown = listener }
+
+    override fun lastSearchError(): String? = searchError
 
     private fun loadProfile(): WarpProfile? {
         val p = prefs
@@ -250,6 +257,7 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
         synchronized(opLock) {
             stopRequested = false
             reporting = false
+            searchError = null
             try {
                 if (loadProfile() == null) {
                     Log.w(TAG, "findEndpoint: not registered")
@@ -266,6 +274,12 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
                         return ep
                     }
                     Log.i(TAG, "WARP endpoint $ep: $error")
+                    // Only a missing handshake says something about this endpoint; anything else
+                    // (consent gone, app backgrounded, WireGuard failing) would fail them all.
+                    if (!error.startsWith(NO_HANDSHAKE) && error != CANCELLED) {
+                        searchError = error
+                        break
+                    }
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "findEndpoint failed", e)
@@ -287,6 +301,7 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
     private fun connect(endpoint: String, excludedApps: Set<String>, timeoutSec: Int): String? {
         val profile = loadProfile() ?: return "WARP isn't registered yet."
         val b = backend() ?: return backendError ?: "WireGuard isn't available."
+        if (VpnService.prepare(app) != null) return "Android hasn't given Splitwire VPN permission."
         // A running tunnel goes down first, and its VpnService must be gone before the next UP:
         // GoBackend's VpnService.onDestroy would otherwise tear the new tunnel down.
         setDown()
@@ -299,10 +314,11 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
         val config = try {
             if (reserved != null) {
                 val ep = InetEndpoint.parse(endpoint)
+                // The relay's sockets are bound first, so WireGuard's port can't collide with them.
+                val r = WarpRelay(reserved, InetSocketAddress(InetAddress.getByName(ep.host), ep.port))
+                relay.getAndSet(r)?.close()
                 val wgPort = WarpRelay.freeUdpPort()
-                val r = WarpRelay(reserved, wgPort, InetSocketAddress(InetAddress.getByName(ep.host), ep.port))
-                relay = r
-                if (!r.start()) {
+                if (!r.start(wgPort)) {
                     closeRelay()
                     return "Android wouldn't let Splitwire's WARP relay bypass the VPN."
                 }
@@ -383,8 +399,7 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
     }
 
     private fun closeRelay() {
-        relay?.close()
-        relay = null
+        relay.getAndSet(null)?.close()
     }
 
     private fun setTunnelDown() {
@@ -478,6 +493,7 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
         private const val SETTLE_WINDOW_MS = 5_000L
 
         private const val CANCELLED = "Stopped."
+        private const val NO_HANDSHAKE = "No WireGuard handshake"
         private const val TUNNEL_CLOSED = "WARP's tunnel closed while connecting (another VPN took over?)"
 
         private const val PREFS = "warp"

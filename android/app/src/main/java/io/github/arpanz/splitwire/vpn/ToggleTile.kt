@@ -27,6 +27,11 @@ class ToggleTile : TileService() {
         watch = CoroutineScope(Dispatchers.Main).launch { Splitwire.get(this@ToggleTile).state.collect(::render) }
     }
 
+    override fun onDestroy() {
+        watch?.cancel()
+        super.onDestroy()
+    }
+
     override fun onStopListening() {
         watch?.cancel()
         watch = null

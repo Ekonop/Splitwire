@@ -160,7 +160,7 @@ internal class Controller(private val context: Context) : SplitwireApi {
                 return@enqueue setWarp { it.copy(busy = null) }
             }
             Log.i(TAG, if (ep != null) "WARP endpoint found: $ep" else "no WARP endpoint got through")
-            val failed = "No endpoint got through. The network seems to block WARP by address."
+            val failed = w.lastSearchError() ?: "No endpoint got through. The network seems to block WARP by address."
             setWarp { it.copy(busy = null, message = if (ep == null) failed else null) }
             if (ep != null) { warpExcluded = excluded; publishOn() }
             else publish(Phase.Failed(failed))
@@ -288,8 +288,10 @@ internal class Controller(private val context: Context) : SplitwireApi {
         }
         warpLoop = scope.launch {
             while (isActive) {
-                val age = warpEngine?.handshakeAgeSec()
-                setWarp { it.copy(handshakeAgeSec = age) }
+                val w = warpEngine
+                // A tunnel that went down unseen (no callback in a reconnect gap) still ends as Off.
+                if (w != null && !w.isUp()) { enqueue { onWarpDown() }; break }
+                setWarp { it.copy(handshakeAgeSec = w?.handshakeAgeSec()) }
                 delay(5_000)
             }
         }

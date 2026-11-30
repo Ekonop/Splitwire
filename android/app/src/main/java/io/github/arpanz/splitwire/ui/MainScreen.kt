@@ -103,7 +103,9 @@ fun MainScreen(
         HeroCard(state, onSetOn, Modifier.entrance(0))
 
         AnimatedVisibility(state.phase is Phase.Failed, enter = expandVertically(smooth()) + fadeIn(), exit = shrinkVertically(smooth()) + fadeOut()) {
-            val msg = (state.phase as? Phase.Failed)?.message.orEmpty()
+            // The last message stays while the banner animates out.
+            var msg by remember { mutableStateOf("") }
+            (state.phase as? Phase.Failed)?.let { msg = it.message }
             Banner(AppIcons.Warning, msg, LocalStatusColors.current.bad) {
                 PillButton(onClick = { onSetOn(true) }, enabled = !state.busy) { Text(stringResource(R.string.try_again)) }
             }
@@ -172,8 +174,9 @@ private fun HeroCard(state: UiState, onSetOn: (Boolean) -> Unit, modifier: Modif
     val look = state.look
     val tint by animateColorAsState(lookTint(look), smooth(), label = "tint")
     val checked = state.phase == Phase.On || state.phase == Phase.Starting
-    // Turning off is always allowed; turning WARP on needs terms accepted and a registered device.
-    val canToggle = !state.busy && state.phase != Phase.Stopping && (checked || state.warpReady)
+    // Turning off is always allowed (it also cuts an endpoint search short); turning WARP on
+    // needs terms accepted and a registered device.
+    val canToggle = if (checked) state.phase != Phase.Stopping else !state.busy && state.warpReady
     val view = LocalView.current
     val toggle = { on: Boolean ->
         val feedback = if (Build.VERSION.SDK_INT >= 34) {
@@ -568,9 +571,11 @@ private fun WarpStatusRow(icon: ImageVector, color: Color, title: String, detail
 @Composable
 private fun WarpMessage(message: String?) {
     AnimatedVisibility(message != null, enter = expandVertically(smooth()) + fadeIn(), exit = shrinkVertically(smooth()) + fadeOut()) {
+        var last by remember { mutableStateOf("") }
+        if (message != null) last = message
         Column {
             Spacer(Modifier.height(12.dp))
-            Banner(AppIcons.Warning, message.orEmpty(), LocalStatusColors.current.warn)
+            Banner(AppIcons.Warning, last, LocalStatusColors.current.warn)
         }
     }
 }

@@ -22,6 +22,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -41,6 +42,7 @@ fun SplitwireApp(api: SplitwireApi, demo: Boolean, initialScreen: Screen, comman
         val state by api.state.collectAsStateWithLifecycle()
         val context = LocalContext.current
         var screen by rememberSaveable { mutableStateOf(initialScreen) }
+        val saveable = rememberSaveableStateHolder()
         BackHandler(enabled = screen != Screen.Main) {
             screen = if (screen == Screen.Apps) Screen.Settings else Screen.Main
         }
@@ -61,8 +63,12 @@ fun SplitwireApp(api: SplitwireApi, demo: Boolean, initialScreen: Screen, comman
             if (state.phase == Phase.On) vpnDenied = false
         }
         val setOn = { on: Boolean ->
-            userTurnedOn = on
-            api.setOn(on)
+            // Already waiting for consent: ask right away (the phase won't change to re-trigger it).
+            if (on && state.phase == Phase.NeedsPermission) allowVpn()
+            else {
+                userTurnedOn = on
+                api.setOn(on)
+            }
         }
         // A shortcut or the tile opened us with an action: run it like a tap on the switch.
         LaunchedEffect(command) {
@@ -85,6 +91,8 @@ fun SplitwireApp(api: SplitwireApi, demo: Boolean, initialScreen: Screen, comman
                 },
                 label = "screen",
             ) { s ->
+                // Each screen keeps its own saved state (scroll, expanded cards) across navigation.
+                saveable.SaveableStateProvider(s) {
                 when (s) {
                     Screen.Main -> MainScreen(
                         state = state, api = api, onSetOn = setOn, onAllowVpn = allowVpn, vpnDenied = vpnDenied,
@@ -95,6 +103,7 @@ fun SplitwireApp(api: SplitwireApi, demo: Boolean, initialScreen: Screen, comman
                         onOpenApps = { screen = Screen.Apps },
                     )
                     Screen.Apps -> AppsScreen(state = state, api = api, onBack = { screen = Screen.Settings })
+                }
                 }
             }
         }
