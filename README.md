@@ -235,19 +235,25 @@ cd android
 
 ## Using it
 
-Click the shield in the menu bar to open the panel:
+Click the shield in the menu bar to open the panel. **WARP comes first; the bypass is the
+backup:**
 
 | Part | What it does |
 |---|---|
-| Header + switch (⌘T) | Whether the bypass is on and how many test sites open. The switch starts ByeDPI and points macOS at it, or puts everything back |
-| **Test sites** | ✓ open, ✗ blocked (with the reason) or – unreachable, for each test site, and when they were last checked. The ↻ button (⌘R) checks now, also without the bypass, and marks sites that would open anyway |
-| **Cloudflare WARP** | WARP's state and endpoint, **Connect / Disconnect**, and **Find a working endpoint**. Shown when the WARP client is installed. See [Cloudflare WARP](#cloudflare-warp) |
+| **WARP** (top card, ⌘T) | Cloudflare WARP's state, endpoint and the main switch: on connects WARP (with the saved endpoint, or searching for one), off disconnects it. **Find a working endpoint** searches on demand. Without the WARP client it offers the download. See [Cloudflare WARP](#cloudflare-warp) |
+| **Bypass** (⌘B) | The ByeDPI bypass and its own switch: starts ByeDPI and points macOS at it, or puts everything back |
+| **Test sites** | Collapsed to a summary ("5 / 6 open"); click to see each site: open, blocked (with the reason) or unreachable, and when they were last checked. They're checked through the bypass when it's on, otherwise through WARP. ↻ (⌘R) checks now |
 | **Settings…** (⌘,) | Opens the Settings window (below) |
 | **Log** | Opens `~/Library/Logs/Splitwire.log` |
 | **Quit** (⌘Q) | Quits and restores your proxy settings |
 
 If something goes wrong, the panel says what, with **Try Again**. Right-click the shield for a
-short menu with Turn On/Off, Check Now, Settings and Quit.
+short menu with Turn WARP On/Off, Turn Bypass On/Off, Check Now, Settings and Quit. The menu bar
+shield shows WARP's state first, then the bypass's.
+
+"Check now" never probes sites directly as well. On a real filtered network, sending a blocked
+site's name in the clear made the filter block that server for a while, which broke the bypass
+for it too.
 
 **Settings** has three tabs:
 
@@ -332,8 +338,9 @@ at all on the current network.
 
 ## Cloudflare WARP
 
-If the [WARP client](https://one.one.one.one/) is installed (`warp-cli`), the panel shows its state
-and three actions.
+If the [WARP client](https://one.one.one.one/) is installed (`warp-cli`), WARP is the panel's main
+switch. Splitwire checks its state every 10 seconds (every 2 while the panel is open), so the menu
+bar shield is right even when you change WARP elsewhere.
 
 **Why it helps:** WARP tunnels everything to Cloudflare, so the firewall sees neither names nor
 destinations. Sites that ByeDPI alone can't open, open with WARP on.
@@ -344,13 +351,14 @@ forever. On the network this was built on, some addresses in `188.114.96.0/22` w
 blocked, and WARP connected over WireGuard when forced to `188.114.97.1:854` or
 `188.114.98.1:500`. MASQUE did not connect there.
 
-- **Connect WARP** uses the saved endpoint override. If there is none, or it doesn't connect within
+- **Turning WARP on** uses the saved endpoint override. If there is none, or it doesn't connect within
   14 s, it searches.
-- **Find Working WARP Endpoint** sets WireGuard and tries up to 16 candidate `IP:port` pairs with
+- **Find a working endpoint** sets WireGuard and tries up to 16 candidate `IP:port` pairs with
   `warp-cli tunnel endpoint set`, keeping the first that connects. The override lives in WARP's
   own settings, so the WARP app's switch works too afterwards. If none connects, it removes the
   override and tells you.
-- **Disconnect WARP** does what it says.
+- **Turning WARP off** disconnects it. The endpoint override stays in WARP's settings (it only
+  affects WARP itself, never your normal connection).
 
 To undo the override:
 

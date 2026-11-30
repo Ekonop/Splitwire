@@ -14,10 +14,14 @@ enum Snapshot {
                      r("epicgames.com", .pass, "HTTP 403"), r("gog.com", .pass, "HTTP 200"),
                      r("discord.com", .blocked, "no answer (timed out)"), r("www.reddit.com", .unreachable, "proxy could not connect (IP block or no network)")]
         let states: [(String, (AppModel) -> Void)] = [
+            ("warp-only", { m in m.phase = .off; m.warpLoaded = true; m.warpStatus = "Connected"; m.warpEndpoint = "188.114.97.1:854"
+                m.results = mixed.map { r($0.host, .pass, "HTTP 200") }; m.lastCheck = Date() }),
+            ("warp-connecting", { m in m.phase = .off; m.warpLoaded = true; m.warpStatus = "Disconnected"; m.warpBusy = "Trying 188.114.98.1:500 (2 of 16)…" }),
+            ("no-warp", { m in m.phase = .on; m.activePort = 1080; m.results = mixed; m.lastCheck = Date(); m.warpInstalled = false }),
             ("off", { m in m.phase = .off; m.warpLoaded = true; m.warpStatus = "Disconnected"; m.warpEndpoint = "188.114.97.1:854" }),
             ("starting", { m in m.phase = .starting; m.wantOn = true; m.pending = 1; m.warpLoaded = true; m.warpStatus = "Disconnected" }),
             ("on-mixed", { m in m.phase = .on; m.activePort = 1080; m.results = mixed; m.lastCheck = Date().addingTimeInterval(-40)
-                m.directResults = [r("gog.com", .pass, "HTTP 200")]; m.checking = true
+                m.checking = true
                 m.warpLoaded = true; m.warpStatus = "Disconnected"; m.warpEndpoint = "188.114.97.1:854" }),
             ("on-warp", { m in m.phase = .on; m.activePort = 1080; m.results = mixed.map { r($0.host, .pass, "HTTP 200") }
                 m.lastCheck = Date(); m.warpLoaded = true; m.warpStatus = "Connected"; m.warpEndpoint = "188.114.97.1:854" }),
@@ -35,7 +39,7 @@ enum Snapshot {
                 let m = AppModel()
                 m.warpInstalled = true
                 setup(m)
-                render(PopoverView().environmentObject(m), size: nil, appearance: name, to: "\(dir)/popover-\(state)-\(look).png")
+                render(PopoverView(sitesOpenOverride: state != "off").environmentObject(m), size: nil, appearance: name, to: "\(dir)/popover-\(state)-\(look).png")
             }
             for pane in SettingsPane.allCases {
                 let m = AppModel()

@@ -1,20 +1,42 @@
 import SwiftUI
 
-// MARK: - Shared bits
+// MARK: - Look
+
+/// Monochrome: black, greys and white. The only colours are the status lights, so green
+/// always means on / open. Primary buttons are inverted ink pills.
+enum Palette {
+    static func dyn(_ light: UInt32, _ dark: UInt32) -> Color {
+        Color(nsColor: NSColor(name: nil) { a in
+            let v = a.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed: CGFloat((v >> 16) & 0xFF) / 255, green: CGFloat((v >> 8) & 0xFF) / 255,
+                           blue: CGFloat(v & 0xFF) / 255, alpha: 1)
+        })
+    }
+    static let bg = dyn(0xF2F2F3, 0x050505)
+    static let card = dyn(0xFFFFFF, 0x111111)
+    static let raised = dyn(0xF0F0F2, 0x1C1C1C)
+    static let raised2 = dyn(0xE6E6E9, 0x2A2A2A)
+    static let hairline = dyn(0xE2E2E5, 0x222222)
+    static let ink = dyn(0x0A0A0B, 0xFAFAFA)
+    static let sub = dyn(0x6B6B73, 0x9A9A9A)
+    static let offTrack = dyn(0xB4B4BB, 0x4A4A4A)
+    static let good = dyn(0x16A34A, 0x22C55E)
+    static let bad = dyn(0xDC2626, 0xF87171)
+    static let warn = dyn(0xD97706, 0xFBBF24)
+}
+
+/// Springs: bouncy for what the pointer moves, smooth for layout.
+extension Animation {
+    static let bouncy = Animation.spring(response: 0.38, dampingFraction: 0.62)
+    static let smooth = Animation.spring(response: 0.42, dampingFraction: 0.9)
+}
 
 extension Verdict {
     var color: Color {
         switch self {
-        case .pass: return .green
-        case .blocked: return .red
-        case .unreachable: return .orange
-        }
-    }
-    var symbol: String {
-        switch self {
-        case .pass: return "checkmark.circle.fill"
-        case .blocked: return "xmark.circle.fill"
-        case .unreachable: return "minus.circle.fill"
+        case .pass: return Palette.good
+        case .blocked: return Palette.bad
+        case .unreachable: return Palette.warn
         }
     }
     var label: String {
@@ -27,8 +49,14 @@ extension Verdict {
 }
 
 extension AppModel {
-    /// Menu bar symbol, shared by the status item and the popover header.
+    /// Menu bar symbol: WARP first, then the bypass.
     var symbol: String {
+        if warpOn { return "checkmark.shield.fill" }
+        if warpBusy != nil && warpWanted || warpStatus == "Connecting" { return "shield" }
+        return bypassSymbol
+    }
+
+    var bypassSymbol: String {
         switch phase {
         case .off: return "shield.slash"
         case .starting, .stopping: return "shield"
@@ -41,60 +69,201 @@ extension AppModel {
         }
     }
 
-    var tint: Color {
-        switch phase {
-        case .off, .stopping: return .secondary
-        case .starting: return .accentColor
-        case .failed: return .red
-        case .on:
-            if results.isEmpty { return .accentColor }
-            if passCount == results.count { return .green }
-            if passCount == 0 { return .red }
-            return .orange
+    /// Nothing is on: the menu bar icon is dimmed.
+    var allOff: Bool { phase == .off && !warpOn && !warpWanted }
+
+    // WARP (the hero)
+
+    var warpTint: Color {
+        if warpOn { return Palette.good }
+        if warpWanted { return Palette.ink }
+        return Palette.sub
+    }
+
+    var warpHeadline: String {
+        if !warpInstalled { return "WARP isn't installed" }
+        if let busy = warpBusy { return busy == Controller.disconnecting ? "Turning off…" : "Connecting…" }
+        switch warpStatus {
+        case "Connected"?: return "WARP is on"
+        case "Connecting"?: return "Connecting…"
+        case nil: return warpLoaded ? "WARP isn't answering" : "Checking WARP…"
+        default: return "WARP is off"
         }
     }
 
-    var headline: String {
+    var warpSubline: String {
+        if !warpInstalled { return "Get Cloudflare's free WARP app to use it here. The bypass works without it." }
+        if let busy = warpBusy { return busy == Controller.disconnecting ? "Disconnecting from Cloudflare." : busy }
+        let ep = warpEndpoint.map { "via \($0)" }
+        switch warpStatus {
+        case "Connected"?: return ep ?? "All traffic goes through Cloudflare."
+        case "Connecting"?: return warpEndpoint == nil ? "Its default addresses may be blocked here." : (ep ?? "")
+        case nil: return warpLoaded ? "warp-cli did not answer." : " "
+        default: return phase == .on ? "The bypass handles blocked sites." : "Traffic goes direct."
+        }
+    }
+
+    // Bypass (secondary)
+
+    var bypassTint: Color {
         switch phase {
-        case .off: return "Bypass is off"
+        case .off, .stopping: return Palette.sub
+        case .starting: return Palette.ink
+        case .failed: return Palette.bad
+        case .on:
+            if results.isEmpty { return Palette.ink }
+            if passCount == results.count { return Palette.good }
+            if passCount == 0 { return Palette.bad }
+            return Palette.warn
+        }
+    }
+
+    var bypassStatus: String {
+        switch phase {
+        case .off: return "Off"
         case .starting: return "Turning on…"
         case .stopping: return "Turning off…"
         case .failed: return "Stopped after an error"
-        case .on: return "Bypass is on"
-        }
-    }
-
-    var subline: String {
-        switch phase {
-        case .off: return "Traffic goes direct."
-        case .starting, .stopping: return "Updating the proxy settings."
-        case .failed: return "Proxy settings restored."
-        case .on:
-            if results.isEmpty { return checking ? "Checking the test sites…" : "Routing web traffic through ByeDPI." }
-            return "\(passCount) of \(results.count) test sites open"
+        case .on: return onlyRouted ? "On for listed domains" : "On for web traffic"
         }
     }
 
     var tooltip: String {
+        let warp = warpOn ? "WARP on" : "WARP off"
         switch phase {
-        case .on where !results.isEmpty: return "Splitwire: on, \(passCount) of \(results.count) test sites open"
-        default: return "Splitwire: \(headline.lowercased())"
+        case .on where !results.isEmpty: return "Splitwire: \(warp), bypass on, \(passCount) of \(results.count) test sites open"
+        case .on: return "Splitwire: \(warp), bypass on"
+        default: return "Splitwire: \(warp)"
         }
     }
 }
 
-struct SectionHeader<Trailing: View>: View {
-    let title: String
-    @ViewBuilder var trailing: Trailing
+// MARK: - Building blocks
+
+struct Card<Content: View>: View {
+    var padding: CGFloat = 14
+    @ViewBuilder var content: Content
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(title.uppercased())
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .kerning(0.4)
-            Spacer()
-            trailing
+        content
+            .padding(padding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Palette.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Palette.hairline))
+    }
+}
+
+/// Pill button: inverted ink (primary) or quiet grey; squashes a little while pressed.
+struct Pill: ButtonStyle {
+    var primary = true
+    func makeBody(configuration: Configuration) -> some View {
+        PillBody(configuration: configuration, primary: primary)
+    }
+    private struct PillBody: View {
+        let configuration: Configuration
+        let primary: Bool
+        @Environment(\.isEnabled) private var enabled
+        @State private var hover = false
+        var body: some View {
+            configuration.label
+                .font(.system(size: 12, weight: .semibold))
+                .padding(.horizontal, 13).padding(.vertical, 6)
+                .foregroundStyle(primary ? Palette.bg : Palette.ink)
+                .background(Capsule().fill(primary ? Palette.ink : (hover ? Palette.raised2 : Palette.raised)))
+                .scaleEffect(configuration.isPressed ? 0.94 : 1)
+                .opacity(enabled ? 1 : 0.4)
+                .animation(.bouncy, value: configuration.isPressed)
+                .animation(.smooth, value: hover)
+                .onHover { hover = $0 }
         }
+    }
+}
+
+/// The switch: green track when on, a white thumb that slides on a spring and stretches
+/// while held.
+struct SpringSwitch: ToggleStyle {
+    var large = false
+    func makeBody(configuration: Configuration) -> some View {
+        Button { configuration.isOn.toggle() } label: { EmptyView() }
+            .buttonStyle(Knob(isOn: configuration.isOn, large: large))
+    }
+    private struct Knob: ButtonStyle {
+        let isOn: Bool
+        let large: Bool
+        func makeBody(configuration: Configuration) -> some View {
+            KnobBody(isOn: isOn, pressed: configuration.isPressed, large: large)
+        }
+    }
+    private struct KnobBody: View {
+        let isOn: Bool
+        let pressed: Bool
+        let large: Bool
+        @Environment(\.isEnabled) private var enabled
+        var body: some View {
+            let h: CGFloat = large ? 30 : 22
+            let w: CGFloat = large ? 52 : 38
+            let pad: CGFloat = large ? 3 : 2.5
+            let t = h - pad * 2
+            ZStack(alignment: isOn ? .trailing : .leading) {
+                Capsule().fill(isOn ? Palette.good : Palette.offTrack)
+                Capsule().fill(.white)
+                    .frame(width: t + (pressed && enabled ? (large ? 7 : 5) : 0), height: t)
+                    .shadow(color: .black.opacity(0.18), radius: 1.5, y: 1)
+                    .padding(pad)
+            }
+            .frame(width: w, height: h)
+            .opacity(enabled ? 1 : 0.5)
+            .contentShape(Capsule())
+            .animation(.bouncy, value: isOn)
+            .animation(.bouncy, value: pressed)
+        }
+    }
+}
+
+/// Status orb: a tinted disc with a symbol; a ring breathes out of it while `live`, an arc
+/// circles it while `busy`.
+struct Orb: View {
+    let symbol: String
+    let tint: Color
+    let live: Bool
+    let busy: Bool
+    var size: CGFloat = 52
+
+    var body: some View {
+        ZStack {
+            if live {
+                Circle().fill(tint.opacity(0.35))
+                    .phaseAnimator([false, true]) { v, p in v.scaleEffect(p ? 1.45 : 1).opacity(p ? 0 : 0.8) }
+                        animation: { p in p ? .easeOut(duration: 1.8) : .linear(duration: 0.01) }
+            }
+            if busy {
+                Circle().trim(from: 0, to: 0.25)
+                    .stroke(tint, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                    .frame(width: size + 10, height: size + 10)
+                    .phaseAnimator([0.0, 360.0]) { v, a in v.rotationEffect(.degrees(a)) }
+                        animation: { a in a == 360 ? .linear(duration: 1.0) : .linear(duration: 0) }
+            }
+            Circle().fill(tint.opacity(0.16))
+            Image(systemName: symbol)
+                .font(.system(size: size * 0.42, weight: .semibold))
+                .foregroundStyle(tint)
+                .contentTransition(.symbolEffect(.replace))
+        }
+        .frame(width: size, height: size)
+        .animation(.smooth, value: live)
+    }
+}
+
+/// Small pill label, e.g. "6 / 6 open".
+struct Chip: View {
+    let text: String
+    var color: Color = Palette.sub
+    var body: some View {
+        Text(text)
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .background(Capsule().fill(color.opacity(0.13)))
+            .contentTransition(.numericText())
     }
 }
 
@@ -104,16 +273,19 @@ struct Banner: View {
     let color: Color
     var action: (title: String, run: () -> Void)?
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: symbol).foregroundStyle(color)
-            Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(color)
+                .frame(width: 24, height: 24)
+                .background(Circle().fill(color.opacity(0.15)))
+            Text(text).font(.callout).foregroundStyle(Palette.ink).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
-            if let action {
-                Button(action.title, action: action.run).controlSize(.small)
-            }
+            if let action { Button(action.title, action: action.run).buttonStyle(Pill()) }
         }
         .padding(10)
-        .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .background(Palette.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(color.opacity(0.35)))
     }
 }
 
@@ -127,14 +299,15 @@ struct FooterButton: View {
         let b = Button(action: action) {
             Label(title, systemImage: symbol)
                 .labelStyle(.titleAndIcon)
-                .font(.callout)
-                .padding(.horizontal, 8).padding(.vertical, 5)
-                .background(hover ? Color.primary.opacity(0.08) : .clear,
-                            in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .contentShape(Rectangle())
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(hover ? Palette.ink : Palette.sub)
+                .padding(.horizontal, 9).padding(.vertical, 5)
+                .background(Capsule().fill(hover ? Palette.raised : .clear))
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .onHover { hover = $0 }
+        .animation(.smooth, value: hover)
         if let key { b.keyboardShortcut(key, modifiers: .command) } else { b }
     }
 }
@@ -143,100 +316,206 @@ struct FooterButton: View {
 
 struct PopoverView: View {
     @EnvironmentObject var m: AppModel
+    @AppStorage("sitesOpen") private var sitesOpenStored = false
+    /// Snapshots only: show the test sites open or closed without touching the stored choice.
+    var sitesOpenOverride: Bool?
+    private var sitesOpen: Bool { sitesOpenOverride ?? sitesOpenStored }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            header.padding(16)
-            if case .failed(let msg) = m.phase {
-                Banner(symbol: "exclamationmark.triangle.fill", text: msg, color: .red,
-                       action: ("Try Again", { m.retry() }))
-                    .padding(.horizontal, 16).padding(.bottom, 12)
-            }
-            if let note = m.note, m.phase == .on {
-                Banner(symbol: "info.circle.fill", text: note, color: .orange)
-                    .padding(.horizontal, 16).padding(.bottom, 12)
-            }
-            Divider()
-            sites.padding(16)
-            if m.warpInstalled {
-                Divider()
-                WarpCard().padding(16)
-            }
-            Divider()
-            footer.padding(.horizontal, 8).padding(.vertical, 6)
+        VStack(alignment: .leading, spacing: 10) {
+            header
+            hero
+            bypass
+            sites
+            footer
         }
+        .padding(12)
         .frame(width: 360)
-        .animation(.snappy(duration: 0.2), value: m.phase)
-        .animation(.snappy(duration: 0.2), value: m.results.map(\.host))
+        .background(Palette.bg)
+        .animation(.smooth, value: m.phase)
+        .animation(.smooth, value: m.warpStatus)
+        .animation(.smooth, value: m.warpBusy)
+        .animation(.smooth, value: m.results.map(\.host))
+        .background {
+            // ⌘T: WARP, ⌘B: the bypass.
+            Button("") { m.toggleWarp() }.keyboardShortcut("t").disabled(!m.warpInstalled || !m.warpLoaded).opacity(0).allowsHitTesting(false)
+            Button("") { m.toggle() }.keyboardShortcut("b").disabled(m.busy).opacity(0).allowsHitTesting(false)
+        }
     }
 
     private var header: some View {
-        HStack(spacing: 12) {
-            ZStack {
-                Circle().fill(m.tint.opacity(0.15))
-                Image(systemName: m.symbol)
-                    .font(.system(size: 20, weight: .medium))
-                    .foregroundStyle(m.tint)
-                    .contentTransition(.symbolEffect(.replace))
-            }
-            .frame(width: 42, height: 42)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(m.headline).font(.headline)
-                Text(m.subline).font(.subheadline).foregroundStyle(.secondary)
-                    .contentTransition(.numericText())
-            }
-            Spacer(minLength: 8)
-            if m.busy { ProgressView().controlSize(.small) }
-            Toggle("Bypass", isOn: Binding(get: { m.phase == .on || m.phase == .starting },
-                                           set: { m.setOn($0) }))
-                .toggleStyle(.switch)
-                .labelsHidden()
-                .disabled(m.busy)
-                .help("Turn the bypass on or off (⌘T)")
+        HStack(spacing: 8) {
+            Image(systemName: "checkmark.shield.fill")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(Palette.bg)
+                .frame(width: 22, height: 22)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Palette.ink))
+            Text("Splitwire").font(.system(size: 15, weight: .heavy)).kerning(-0.3).foregroundStyle(Palette.ink)
+            Spacer()
         }
-        .background {
-            Button("") { m.toggle() }.keyboardShortcut("t").disabled(m.busy).opacity(0).allowsHitTesting(false)
+        .padding(.horizontal, 4).padding(.top, 2)
+    }
+
+    // WARP: the main switch.
+    private var hero: some View {
+        Card(padding: 16) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .center) {
+                    Orb(symbol: m.warpOn ? "checkmark.shield.fill" : (m.warpWanted ? "shield" : "shield.slash"),
+                        tint: m.warpTint, live: m.warpOn, busy: m.warpBusy != nil || m.warpStatus == "Connecting")
+                    Spacer()
+                    if m.warpInstalled {
+                        Toggle("WARP", isOn: Binding(get: { m.warpWanted }, set: { m.setWarp($0) }))
+                            .toggleStyle(SpringSwitch(large: true))
+                            .labelsHidden()
+                            .disabled(!m.warpLoaded || m.warpBusy != nil)
+                            .help("Turn Cloudflare WARP on or off (⌘T)")
+                    }
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    // Word roll: the new headline pushes the old one up.
+                    ZStack(alignment: .leading) {
+                        Text(m.warpHeadline)
+                            .font(.system(size: 22, weight: .heavy))
+                            .kerning(-0.6)
+                            .foregroundStyle(Palette.ink)
+                            .id(m.warpHeadline)
+                            .transition(.push(from: .bottom))
+                    }
+                    .clipped()
+                    .animation(.bouncy, value: m.warpHeadline)
+                    Text(m.warpSubline)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Palette.sub)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .contentTransition(.opacity)
+                }
+                if !m.warpInstalled {
+                    Button("Get Cloudflare WARP") { m.getWarp() }.buttonStyle(Pill())
+                } else if m.warpBusy == nil {
+                    Button { m.warpFind() } label: {
+                        Label("Find a working endpoint", systemImage: "magnifyingglass")
+                    }
+                    .buttonStyle(Pill(primary: false))
+                    .disabled(!m.warpLoaded)
+                    .help("Tries WARP endpoints over WireGuard until one connects. Can take a few minutes.")
+                    .transition(.opacity.combined(with: .scale(scale: 0.95)))
+                }
+                if let msg = m.warpMessage {
+                    Banner(symbol: "exclamationmark", text: msg, color: Palette.warn)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+            }
         }
     }
 
-    private var sites: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionHeader(title: "Test sites") {
-                HStack(spacing: 8) {
-                    if let t = m.lastCheck {
-                        TimelineView(.periodic(from: .now, by: 15)) { ctx in
-                            Text(ago(t, now: ctx.date)).font(.caption).foregroundStyle(.tertiary)
-                        }
+    // The ByeDPI bypass: secondary.
+    private var bypass: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    Image(systemName: m.bypassSymbol)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(m.bypassTint)
+                        .frame(width: 32, height: 32)
+                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(m.bypassTint.opacity(0.14)))
+                        .contentTransition(.symbolEffect(.replace))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Bypass").font(.system(size: 13.5, weight: .bold)).foregroundStyle(Palette.ink)
+                        Text("ByeDPI · \(m.bypassStatus)").font(.system(size: 11.5)).foregroundStyle(Palette.sub)
+                            .contentTransition(.opacity)
                     }
-                    if m.checking {
-                        ProgressView().controlSize(.mini)
-                    } else {
-                        Button { m.checkNow() } label: {
-                            Image(systemName: "arrow.clockwise").font(.system(size: 11, weight: .semibold))
-                        }
-                        .buttonStyle(.borderless)
-                        .keyboardShortcut("r")
-                        .disabled(m.phase != .on)
-                        .help("Check now, also without the bypass (⌘R)")
-                    }
+                    Spacer(minLength: 8)
+                    if m.busy { ProgressView().controlSize(.small).transition(.opacity) }
+                    Toggle("Bypass", isOn: Binding(get: { m.phase == .on || m.phase == .starting }, set: { m.setOn($0) }))
+                        .toggleStyle(SpringSwitch())
+                        .labelsHidden()
+                        .disabled(m.busy)
+                        .help("Turn the ByeDPI bypass on or off (⌘B)")
                 }
-            }
-            ScrollView {
-            VStack(spacing: 2) {
-                if m.results.isEmpty {
-                    ForEach(m.sites, id: \.self) { host in SiteRow(host: host, result: nil, direct: nil, pending: m.phase == .on || m.phase == .starting) }
-                } else {
-                    ForEach(m.results, id: \.host) { r in SiteRow(host: r.host, result: r, direct: m.directResult(r.host), pending: false) }
+                if case .failed(let msg) = m.phase {
+                    Banner(symbol: "xmark", text: msg, color: Palette.bad, action: ("Try Again", { m.retry() }))
+                        .transition(.opacity.combined(with: .move(edge: .top)))
                 }
-            }
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            .frame(height: min(CGFloat(max(m.results.isEmpty ? m.sites.count : m.results.count, 1)) * 28, 28 * 10))
-            if m.phase == .off || m.phase.isFailed {
-                Text("Turn the bypass on to check which of these open.")
-                    .font(.caption).foregroundStyle(.secondary)
+                if let note = m.note, m.phase == .on {
+                    Banner(symbol: "info", text: note, color: Palette.warn)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
             }
         }
+    }
+
+    // Test sites: collapsed to a summary line until opened.
+    private var sites: some View {
+        Card(padding: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 8) {
+                        Text("Test sites").font(.system(size: 13.5, weight: .bold)).foregroundStyle(Palette.ink)
+                        Chip(text: summary.text, color: summary.color)
+                        Spacer()
+                        if sitesOpen && m.checkable {
+                            if m.checking {
+                                ProgressView().controlSize(.mini).transition(.opacity)
+                            } else {
+                                Button { m.checkNow() } label: {
+                                    Image(systemName: "arrow.clockwise").font(.system(size: 11, weight: .bold))
+                                }
+                                .buttonStyle(.borderless)
+                                .keyboardShortcut("r")
+                                .help("Check now (⌘R)")
+                                .transition(.scale.combined(with: .opacity))
+                            }
+                        }
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(Palette.sub)
+                            .rotationEffect(.degrees(sitesOpen ? 90 : 0))
+                            .animation(.bouncy, value: sitesOpen)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 12)
+                .contentShape(Rectangle())
+                .onTapGesture { withAnimation(.smooth) { sitesOpenStored.toggle() } }
+                .accessibilityAddTraits(.isButton)
+                .accessibilityLabel("Test sites, \(summary.text)")
+
+                if sitesOpen {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Rectangle().fill(Palette.hairline).frame(height: 1).padding(.bottom, 6)
+                        ScrollView {
+                            VStack(spacing: 1) {
+                                if m.results.isEmpty {
+                                    ForEach(m.sites, id: \.self) { host in SiteRow(host: host, result: nil, pending: m.checkable || m.phase == .starting) }
+                                } else {
+                                    ForEach(m.results, id: \.host) { r in SiteRow(host: r.host, result: r, pending: false) }
+                                }
+                            }
+                        }
+                        .scrollBounceBehavior(.basedOnSize)
+                        .frame(height: min(CGFloat(max(m.results.isEmpty ? m.sites.count : m.results.count, 1)) * 28, 28 * 10))
+                        HStack {
+                            if let t = m.lastCheck {
+                                TimelineView(.periodic(from: .now, by: 15)) { ctx in
+                                    Text("Checked \(ago(t, now: ctx.date))").font(.caption).foregroundStyle(Palette.sub)
+                                }
+                            } else if !m.checkable {
+                                Text("Turn WARP or the bypass on to check these.").font(.caption).foregroundStyle(Palette.sub)
+                            }
+                        }
+                        .padding(.top, 6)
+                    }
+                    .padding(.horizontal, 10).padding(.bottom, 12)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+            }
+            .clipped()
+        }
+    }
+
+    private var summary: (text: String, color: Color) {
+        if !m.checkable { return ("Off", Palette.sub) }
+        if m.results.isEmpty { return ("Checking", Palette.sub) }
+        let p = m.passCount, n = m.results.count
+        return ("\(p) / \(n) open", p == n ? Palette.good : (p == 0 ? Palette.bad : Palette.warn))
     }
 
     private var footer: some View {
@@ -260,44 +539,34 @@ struct PopoverView: View {
 struct SiteRow: View {
     let host: String
     let result: SiteResult?
-    let direct: SiteResult?
     let pending: Bool
     @State private var hover = false
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
             Group {
                 if let result {
-                    Image(systemName: result.verdict.symbol).foregroundStyle(result.verdict.color)
+                    Circle().fill(result.verdict.color).frame(width: 8, height: 8)
                 } else if pending {
                     ProgressView().controlSize(.mini).frame(width: 14, height: 14)
                 } else {
-                    Image(systemName: "circle").foregroundStyle(.quaternary)
+                    Circle().fill(Palette.offTrack.opacity(0.6)).frame(width: 8, height: 8)
                 }
             }
-            .font(.system(size: 13))
-            .frame(width: 16)
+            .frame(width: 14)
             Text(host)
-                .font(.system(.callout, design: .default))
-                .foregroundStyle(result == nil ? .secondary : .primary)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(result == nil ? Palette.sub : Palette.ink)
                 .lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 6)
-            if let direct, direct.verdict == .pass {
-                Text("open directly too")
-                    .font(.caption2)
-                    .padding(.horizontal, 5).padding(.vertical, 1)
-                    .background(Color.secondary.opacity(0.15), in: Capsule())
-                    .foregroundStyle(.secondary)
-                    .help("This site also opened without the bypass, so it isn't blocked on this network.")
-            }
-            if let result, result.verdict != .pass {
-                Text(shortDetail(result))
-                    .font(.caption).foregroundStyle(result.verdict.color)
+            if let result {
+                Text(result.verdict == .pass ? result.verdict.label : shortDetail(result))
+                    .font(.system(size: 11, weight: .semibold)).foregroundStyle(result.verdict.color)
                     .lineLimit(1)
             }
         }
-        .padding(.horizontal, 6).padding(.vertical, 4)
-        .background(hover ? Color.primary.opacity(0.05) : .clear, in: RoundedRectangle(cornerRadius: 5))
+        .padding(.horizontal, 6).frame(height: 27)
+        .background(hover ? Palette.raised : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         .onHover { hover = $0 }
         .help(result.map { "\($0.verdict.label): \($0.detail)" } ?? host)
     }
@@ -308,89 +577,6 @@ struct SiteRow: View {
         case "no answer (timed out)": return "timed out"
         case "proxy could not connect (IP block or no network)": return "no route"
         default: return r.detail
-        }
-    }
-}
-
-struct WarpCard: View {
-    @EnvironmentObject var m: AppModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionHeader(title: "Cloudflare WARP") { EmptyView() }
-            HStack(spacing: 10) {
-                Image(systemName: icon)
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(color)
-                    .frame(width: 22)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title).font(.callout.weight(.medium))
-                    Text(detail).font(.caption).foregroundStyle(.secondary)
-                        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 6)
-                if m.warpBusy != nil {
-                    ProgressView().controlSize(.small)
-                } else if connectedOrTrying {
-                    Button("Disconnect") { m.warpDisconnect() }.controlSize(.small)
-                } else {
-                    Button("Connect") { m.warpConnect() }.controlSize(.small)
-                        .buttonStyle(.borderedProminent)
-                        .disabled(!m.warpLoaded)
-                }
-            }
-            if let msg = m.warpMessage {
-                Banner(symbol: "exclamationmark.triangle.fill", text: msg, color: .orange)
-            }
-            if m.warpBusy == nil {
-                Button("Find a working endpoint") { m.warpFind() }
-                    .buttonStyle(.link)
-                    .font(.caption)
-                    .help("Tries WARP endpoints over WireGuard until one connects. Can take a few minutes.")
-            }
-        }
-    }
-
-    private var connectedOrTrying: Bool { m.warpStatus == "Connected" || m.warpStatus == "Connecting" }
-
-    private var icon: String {
-        if m.warpBusy != nil { return "cloud" }
-        switch m.warpStatus {
-        case "Connected"?: return "checkmark.icloud.fill"
-        case "Connecting"?: return "icloud.and.arrow.up"
-        case nil where !m.warpLoaded: return "cloud"
-        case nil: return "exclamationmark.icloud"
-        default: return "icloud.slash"
-        }
-    }
-
-    private var color: Color {
-        if m.warpBusy != nil { return .accentColor }
-        switch m.warpStatus {
-        case "Connected"?: return .green
-        case "Connecting"?: return .orange
-        default: return .secondary
-        }
-    }
-
-    private var title: String {
-        if let busy = m.warpBusy { return busy }
-        switch m.warpStatus {
-        case "Connected"?: return "Connected"
-        case "Connecting"?: return "Trying to connect"
-        case let s?: return s
-        case nil: return m.warpLoaded ? "Not answering" : "Checking…"
-        }
-    }
-
-    private var detail: String {
-        let ep = m.warpEndpoint.map { "via \($0)" }
-        if m.warpBusy != nil { return "This can take a few minutes." }
-        switch m.warpStatus {
-        case "Connected"?: return [ep, "all traffic goes through Cloudflare"].compactMap { $0 }.joined(separator: ", ")
-        case "Connecting"?: return m.warpEndpoint == nil ? "Its default addresses may be blocked here." : (ep ?? "")
-        case nil: return m.warpLoaded ? "warp-cli did not answer." : ""
-        default: return ep.map { "Endpoint override: \($0.dropFirst(4))" } ?? "Hides names and destinations from the network."
         }
     }
 }

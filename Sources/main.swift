@@ -91,14 +91,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// Reads the model on the next run-loop pass (objectWillChange fires before the change).
     func refreshIcon() {
         guard let button = statusItem?.button else { return }
-        let key = "\(model.symbol)|\(model.tooltip)|\(model.phase == .off)"
+        let key = "\(model.symbol)|\(model.tooltip)|\(model.allOff)"
         guard key != iconKey else { return }
         iconKey = key
         let img = NSImage(systemSymbolName: model.symbol, accessibilityDescription: model.tooltip)
         img?.isTemplate = true
         button.image = img
         button.toolTip = model.tooltip
-        button.appearsDisabled = model.phase == .off
+        button.appearsDisabled = model.allOff
     }
 
     @objc func statusClicked() {
@@ -124,14 +124,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func showQuickMenu() {
         let menu = NSMenu()
         menu.autoenablesItems = false
+        if model.warpInstalled {
+            let w = NSMenuItem(title: model.warpWanted ? "Turn WARP Off" : "Turn WARP On", action: #selector(quickWarp), keyEquivalent: "")
+            w.target = self
+            w.isEnabled = model.warpLoaded && model.warpBusy == nil
+            menu.addItem(w)
+        }
         let on = model.phase == .on || model.phase == .starting
-        let t = NSMenuItem(title: on ? "Turn Off" : "Turn On", action: #selector(quickToggle), keyEquivalent: "")
+        let t = NSMenuItem(title: on ? "Turn Bypass Off" : "Turn Bypass On", action: #selector(quickToggle), keyEquivalent: "")
         t.target = self
         t.isEnabled = !model.busy
         menu.addItem(t)
         let c = NSMenuItem(title: "Check Now", action: #selector(quickCheck), keyEquivalent: "")
         c.target = self
-        c.isEnabled = model.phase == .on && !model.checking
+        c.isEnabled = model.checkable && !model.checking
         menu.addItem(c)
         menu.addItem(.separator())
         let s = NSMenuItem(title: "Settings…", action: #selector(showSettings), keyEquivalent: "")
@@ -146,6 +152,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     @objc func quickToggle() { model.toggle() }
+    @objc func quickWarp() { model.toggleWarp() }
     @objc func quickCheck() { model.checkNow() }
     @objc func quitApp() { NSApp.terminate(nil) }
 

@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import ServiceManagement
 
 // MARK: - Settings
@@ -103,7 +103,6 @@ final class AppModel: ObservableObject {
     /// Bumped each time the bypass comes on, so a late check from an earlier session is ignored.
     var session = 0
     @Published var results: [SiteResult] = []
-    @Published var directResults: [SiteResult] = []
     @Published var lastCheck: Date?
     @Published var checking = false
     @Published var note: String?
@@ -129,15 +128,24 @@ final class AppModel: ObservableObject {
     var busy: Bool { pending > 0 }
     var passCount: Int { results.filter { $0.verdict == .pass }.count }
 
-    func directResult(_ host: String) -> SiteResult? { directResults.first { $0.host == host } }
+    /// WARP is connected (warp-cli says so).
+    var warpOn: Bool { warpStatus == "Connected" }
+    /// WARP's switch position: on while connected, connecting, or a connect job runs.
+    var warpWanted: Bool {
+        if let busy = warpBusy { return busy != Controller.disconnecting }
+        return warpStatus == "Connected" || warpStatus == "Connecting"
+    }
+    /// Test sites are checked through the bypass when it's on, else directly while WARP is on.
+    var checkable: Bool { phase == .on || warpOn }
 
     // Intents
     func setOn(_ on: Bool) { controller?.setWanted(on) }
     func toggle() { setOn(!(phase == .on || phase == .starting)) }
     func retry() { controller?.setWanted(true) }
-    func checkNow() { controller?.check(direct: true) }
-    func warpConnect() { controller?.warpConnect() }
-    func warpDisconnect() { controller?.warpDisconnect() }
+    func checkNow() { controller?.check() }
+    func setWarp(_ on: Bool) { on ? controller?.warpConnect() : controller?.warpDisconnect() }
+    func toggleWarp() { setWarp(!warpWanted) }
+    func getWarp() { NSWorkspace.shared.open(URL(string: "https://one.one.one.one/")!) }
     func warpFind() { controller?.warpFind() }
     func saveFlags(_ text: String) { controller?.saveFlags(text) }
     func saveSites(_ text: String) { controller?.saveSites(text) }

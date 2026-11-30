@@ -30,9 +30,12 @@ final class Controller {
         set { termLock.lock(); _terminating = newValue; termLock.unlock() }
     }
 
+    static let disconnecting = "Disconnecting…"
+
     // main only
     private var checkTimer: Timer?
     private var warpTimer: Timer?
+    private var warpBackgroundTimer: Timer?
     private var warpRefreshing = false
 
     init(model: AppModel) {
@@ -64,10 +67,14 @@ final class Controller {
         if settings.wantOn { setWanted(true) }
 
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            DispatchQueue.main.asyncAfter(deadline: .now() + 8) { self?.check(direct: false) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8) { self?.check() }
         }
         checkTimer = Timer.scheduledTimer(withTimeInterval: 90, repeats: true) { [weak self] _ in
-            self?.check(direct: false)
+            self?.check()
+        }
+        // WARP is the main switch, so the menu bar icon follows it even with the panel closed.
+        warpBackgroundTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
+            self?.refreshWarp(endpoint: false)
         }
         refreshWarp()
     }
@@ -238,48 +245,60 @@ final class Controller {
         let port = phase == .on ? engine.port : nil
         DispatchQueue.main.async {
             let m = self.model
-            if phase == .on && (fresh || m.phase != .on || m.activePort != port) {
+            let wasOn = m.phase == .on
+            if phase == .on && (fresh || !wasOn || m.activePort != port) {
                 m.session += 1
                 m.results = []
-                m.directResults = []
             }
             m.phase = phase
             m.activePort = port
             if phase == .on {
                 m.note = note
-                if m.results.isEmpty { self.check(direct: false) }
+                if m.results.isEmpty { self.check() }
             } else {
-                m.results = []
-                m.directResults = []
-                m.lastCheck = nil
                 if phase == .off { m.note = nil }
+                // The bypass's results no longer apply; with WARP on, check through WARP instead.
+                if wasOn || !m.warpOn { self.resetChecks() }
             }
         }
     }
 
     // MARK: Health check (main)
 
-    func check(direct: Bool) {
+    /// Main. Drops the results (a new session) and checks again if anything is on.
+    private func resetChecks() {
         let m = model
-        guard m.phase == .on, !m.checking, let port = m.activePort else { return }
+        m.session += 1
+        m.results = []
+        m.lastCheck = nil
+        check()
+    }
+
+    /// Probes the test sites through the bypass when it's on, otherwise directly while WARP
+    /// is connected (then this Mac's traffic goes through WARP). Never directly *as well*:
+    /// a blocked hello sent in the clear makes some filters block that server for a while,
+    /// which broke the bypass's own probes and real traffic to it.
+    func check() {
+        let m = model
+        guard m.checkable, !m.checking else { return }
+        let port = m.phase == .on ? m.activePort : nil
+        if m.phase == .on && port == nil { return }
         m.checking = true
         let session = m.session
         let sites = settings.sites
         let pacURL = pac.url
         DispatchQueue.global(qos: .userInitiated).async {
             // Is macOS actually being told to use the proxy? (Fetch the PAC as macOS would.)
-            let served = run("/usr/bin/curl", ["-s", "--max-time", "3", pacURL]).out
-            let pacOK = served.contains("127.0.0.1:\(port)")
+            let pacOK = port.map { run("/usr/bin/curl", ["-s", "--max-time", "3", pacURL]).out.contains("127.0.0.1:\($0)") } ?? true
             let via = probeAll(sites, socksPort: port)
-            let dir = direct ? probeAll(sites, socksPort: nil) : nil
             DispatchQueue.main.async {
                 m.checking = false
-                // A check from an earlier on/off session says nothing about this one.
-                guard m.phase == .on, m.session == session else {
-                    if m.phase == .on, m.results.isEmpty { self.check(direct: false) }
+                // A check from an earlier session says nothing about this one.
+                guard m.checkable, m.session == session else {
+                    if m.checkable, m.results.isEmpty { self.check() }
                     return
                 }
-                if !pacOK {
+                if let port, !pacOK {
                     self.work.async {
                         guard !self.terminating, self.engine.isRunning, self.engine.port == port else { return }
                         // Look again here: an off/on since the check makes the first look stale.
@@ -290,7 +309,6 @@ final class Controller {
                     return
                 }
                 m.results = via
-                if let dir { m.directResults = dir }
                 m.lastCheck = Date()
                 Log.write("check: " + via.map { "\($0.host)=\($0.verdict)" }.joined(separator: " "))
             }
@@ -329,10 +347,7 @@ final class Controller {
         let list = parseHosts(text)
         settings.sites = list.isEmpty ? Defaults.sites : list
         model.sites = settings.sites
-        model.session += 1   // a check in flight was for the old list
-        model.results = []
-        model.directResults = []
-        check(direct: false)
+        resetChecks()   // a check in flight was for the old list
     }
 
     func saveRouted(_ text: String) {
@@ -408,10 +423,14 @@ final class Controller {
             let st = Warp.status()
             let ep = endpoint ? Warp.endpointOverride() : nil
             DispatchQueue.main.async {
+                let m = self.model
                 self.warpRefreshing = false
-                self.model.warpStatus = st
-                if endpoint { self.model.warpEndpoint = ep }
-                self.model.warpLoaded = true
+                let wasOn = m.warpOn
+                m.warpStatus = st
+                if endpoint { m.warpEndpoint = ep }
+                m.warpLoaded = true
+                // Without the bypass, the checks go through WARP: start over when it comes or goes.
+                if m.warpOn != wasOn, m.phase != .on { self.resetChecks() }
             }
         }
     }
@@ -444,7 +463,7 @@ final class Controller {
     }
 
     func warpDisconnect() {
-        runWarp("Disconnecting…") { _ in Warp.disconnect(); return true }
+        runWarp(Controller.disconnecting) { _ in Warp.disconnect(); return true }
     }
 
     private func search(_ progress: @escaping (String) -> Void) -> Bool {
@@ -465,7 +484,6 @@ final class Controller {
                 if !ok {
                     self.model.warpMessage = "No endpoint got through. The network seems to block WARP by address; Show Log lists the ones tried."
                 }
-                self.check(direct: false)
             }
         }
     }
