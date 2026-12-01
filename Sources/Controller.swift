@@ -515,11 +515,21 @@ final class Controller {
                 let m = self.model
                 self.warpRefreshing = false
                 let wasOn = m.warpOn
+                let wasConnected = m.warpStatus == "Connected"
                 m.warpStatus = st
                 if endpoint { m.warpEndpoint = ep }
                 m.warpLoaded = true
                 // Without the bypass, the checks go through WARP: start over when it comes or goes.
                 if m.warpOn != wasOn, m.phase != .on { self.resetChecks() }
+                // Connected, so Cloudflare is reachable: the time to get a fresh WARP a WireGuard key.
+                if st == "Connected", !wasConnected, m.warpBusy == nil {
+                    DispatchQueue.global(qos: .utility).async {
+                        guard Warp.setupRekeyNeeded() != nil else { return }
+                        DispatchQueue.main.async {
+                            self.runWarp("Getting WARP a WireGuard key…") { progress in self.rekeyIfFresh(progress) }
+                        }
+                    }
+                }
             }
         }
     }
@@ -538,29 +548,55 @@ final class Controller {
     /// that doesn't connect within 14 s, searches for a working endpoint. Trying WARP's own
     /// addresses first means an open network never gets the override.
     func warpConnect() {
-        runWarp("Connecting…") { progress in
-            // Set to WireGuard (by an earlier search) with a MASQUE key, WARP dials MASQUE and
-            // can't get through where the search found WireGuard was needed. Re-key now: on a
-            // network that reaches Cloudflare (a hotspot) this succeeds, even though there the
-            // plain connect below would work over MASQUE and no search would run. A WARP still on
-            // MASQUE is left as it is.
-            var noKey: String?
-            if Warp.protocolIsWireGuard {
-                noKey = Warp.ensureWireGuardKey(progress: progress)
-                progress("Connecting…")
-            }
-            let how = Warp.endpointOverride() == nil ? "on its own addresses" : "with the saved endpoint"
-            if let error = Warp.connect() { return error }
-            if Warp.waitConnected(14) { Log.write("WARP connected \(how)"); return nil }
-            if let noKey {
-                // Without a WireGuard key every endpoint fails the same way.
-                Log.write("WARP did not connect and has no WireGuard key; not searching")
-                Warp.disconnect() // not left dialing MASQUE at addresses that don't answer
-                return noKey
-            }
-            Log.write("WARP did not connect \(how); searching")
-            return self.search(progress)
+        runWarp("Connecting…") { progress in self.connectJob(progress) }
+    }
+
+    /// nil when WARP connected, else what to tell the user.
+    private func connectJob(_ progress: @escaping (String) -> Void) -> String? {
+        // Set to WireGuard (by an earlier search) with a MASQUE key, WARP dials MASQUE and
+        // can't get through where the search found WireGuard was needed. Re-key now: on a
+        // network that reaches Cloudflare (a hotspot) this succeeds, even though there the
+        // plain connect below would work over MASQUE and no search would run. A WARP still on
+        // MASQUE is left as it is.
+        var noKey: String?
+        if Warp.protocolIsWireGuard {
+            noKey = Warp.ensureWireGuardKey(progress: progress)
+            progress("Connecting…")
         }
+        let how = Warp.endpointOverride() == nil ? "on its own addresses" : "with the saved endpoint"
+        if let error = Warp.connect() { return error }
+        if Warp.waitConnected(14) { Log.write("WARP connected \(how)"); return self.rekeyIfFresh(progress) }
+        if let noKey {
+            // Without a WireGuard key every endpoint fails the same way.
+            Log.write("WARP did not connect and has no WireGuard key; not searching")
+            Warp.disconnect() // not left dialing MASQUE at addresses that don't answer
+            return noKey
+        }
+        Log.write("WARP did not connect \(how); searching")
+        return self.search(progress)
+    }
+
+    static let reconnectFailed = "WARP didn't reconnect after Splitwire tried to get it a WireGuard key. Turn it on again; Show Log has the details."
+
+    /// WARP has just connected, so Cloudflare is reachable: if it's a free WARP on Cloudflare's
+    /// default protocol with a MASQUE key, get it a WireGuard key now (`Warp.setupRekey`) and
+    /// connect again. Saves a second trip to a hotspot later on a network that only lets
+    /// WireGuard through. If WireGuard then doesn't connect here, puts MASQUE back. nil if WARP ends
+    /// connected, else what to tell the user.
+    private func rekeyIfFresh(_ progress: @escaping (String) -> Void) -> String? {
+        guard let id = Warp.setupRekeyNeeded() else { return nil }
+        let rekeyedFrom = Warp.setupRekey(id, progress: progress)
+        if Warp.status() == "Connected" { return nil } // nothing was done after all
+        progress("Reconnecting…")
+        if Warp.connect() != nil { return Controller.reconnectFailed }
+        if Warp.waitConnected(30) { Log.write("WARP connected again \(rekeyedFrom != nil ? "over WireGuard" : "as before")"); return nil }
+        guard let before = rekeyedFrom else { return Controller.reconnectFailed }
+        // No endpoint search here: Splitwire started this, not the user, and on this network
+        // MASQUE works, so put that back rather than spend minutes.
+        progress("Going back to MASQUE…")
+        Warp.undoSetupRekey(before)
+        if Warp.connect() != nil { return Controller.reconnectFailed }
+        return Warp.waitConnected(30) ? nil : Controller.reconnectFailed
     }
 
     func warpFind() {

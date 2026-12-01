@@ -263,8 +263,9 @@ fn version() -> Option<String> {
     out.split_whitespace().find(|w| w.chars().next().is_some_and(|c| c.is_ascii_digit())).map(str::to_string)
 }
 
-/// Set when WARP can't use WireGuard (no WireGuard key, or it dialed MASQUE although set to
-/// WireGuard); taken by the controller to show instead of its generic message.
+/// The message for the WARP action running now, if it fails: WARP can't use WireGuard (no
+/// WireGuard key, or it dialed MASQUE although set to WireGuard), or `set_job_message`. Taken
+/// by the controller to show instead of its generic message.
 static NOT_WIREGUARD: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 fn not_wireguard_message(version: Option<&str>) -> String {
@@ -379,6 +380,144 @@ pub fn ensure_wireguard_key(progress: &mut dyn FnMut(String)) -> Result<bool, St
     let message = no_key_message(&why);
     *NOT_WIREGUARD.lock().unwrap_or_else(|e| e.into_inner()) = Some(message.clone());
     Err(message)
+}
+
+// -- The WireGuard key at setup ------------------------------------------------------------
+//
+// Re-keying needs Cloudflare's API, which a network that blocks WARP often blocks too. A fresh
+// WARP is registered on a network that reaches Cloudflare (registration needs the API as well),
+// so the first time Splitwire sees it connected is the moment to get it a WireGuard key: later,
+// on the blocked network, it would need another trip to a hotspot.
+//
+// Only for a free WARP whose protocol is still Cloudflare's default (not one the user chose
+// with warp-cli, nor a Zero Trust one), at most `SETUP_TRIES` times per registration. The
+// protocol has to stay WireGuard afterwards: on MASQUE, WARP replaces the key with a P-256 one
+// by itself (seen 2026-12-01: a 64-hex key became `3059…` after `protocol reset` + connect).
+// If WireGuard then can't connect where MASQUE did, the controller puts MASQUE back
+// (`undo_setup_rekey`).
+
+const SETUP_TRIES: usize = 3;
+
+/// The "Device ID:" of `warp-cli registration show`.
+fn parse_device_id(out: &str) -> Option<String> {
+    const LABEL: &str = "device id:";
+    let line = out.lines().find(|l| l.to_ascii_lowercase().contains(LABEL))?;
+    let at = line.to_ascii_lowercase().find(LABEL)? + LABEL.len();
+    let id = line[at..].trim();
+    if id.is_empty() { None } else { Some(id.to_string()) }
+}
+
+/// `warp-cli registration show` says "Account type: Free".
+fn is_free_account(out: &str) -> bool {
+    out.lines().any(|l| {
+        let l = l.to_ascii_lowercase();
+        l.split("account type:").nth(1).is_some_and(|v| v.trim() == "free")
+    })
+}
+
+/// The protocol line of `warp-cli settings` shows a value someone chose ("(user set)",
+/// "(consumer overrides)"), not Cloudflare's default.
+fn protocol_chosen(settings: &str) -> bool {
+    settings.lines().find(|l| l.contains("WARP tunnel protocol:")).is_some_and(|l| {
+        let l = l.trim_start().to_ascii_lowercase();
+        l.starts_with("(user set)") || l.starts_with("(consumer overrides)")
+    })
+}
+
+/// One line per try ("<device id>") and one when settled ("<device id> done").
+fn keyed_file() -> PathBuf {
+    crate::settings::data_dir().join("warp_keyed.txt")
+}
+
+fn setup_tries_left(file: &Path, id: &str) -> bool {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    let done = format!("{id} done");
+    !text.lines().any(|l| l.trim() == done) && text.lines().filter(|l| l.trim() == id).count() < SETUP_TRIES
+}
+
+/// Appends `line`; false if it couldn't (then nothing is tried, or it would be tried forever).
+fn note_keyed(file: &Path, line: &str) -> bool {
+    use std::io::Write;
+    let opened = std::fs::OpenOptions::new().create(true).append(true).open(file);
+    match opened.and_then(|mut f| writeln!(f, "{line}")) {
+        Ok(()) => true,
+        Err(e) => {
+            crate::log!("could not note the WARP registration in {}: {e}", file.display());
+            false
+        }
+    }
+}
+
+/// Back to the protocol WARP had before `setup_rekey`: Cloudflare's default (`reset`, so it
+/// isn't then taken for a choice the user made), or WireGuard as it was.
+fn restore_protocol(before: &str) {
+    if !before.eq_ignore_ascii_case("WireGuard") {
+        log_failure("tunnel protocol reset", cmd(&["tunnel", "protocol", "reset"]));
+    }
+}
+
+/// With WARP connected: the device ID if this is a free WARP on Cloudflare's default protocol
+/// with a MASQUE key, and Splitwire may still try to get it a WireGuard key. None otherwise
+/// (also when it can't tell).
+pub fn setup_rekey_needed() -> Option<String> {
+    let (code, out) = cmd(&["registration", "show"]);
+    if code != 0 || !is_free_account(&out) || parse_key_kind(&out) != Some(KeyKind::Masque) {
+        return None;
+    }
+    let id = parse_device_id(&out)?;
+    let settings = cmd(&["settings"]).1;
+    if protocol_chosen(&settings) && !parse_protocol(&settings).is_some_and(|p| p.eq_ignore_ascii_case("WireGuard")) {
+        return None; // MASQUE chosen on purpose: leave it
+    }
+    if setup_tries_left(&keyed_file(), &id) { Some(id) } else { None }
+}
+
+/// Gets the registration `id` a WireGuard key now (protocol set to WireGuard). Some(protocol it
+/// had) if it re-keyed, for `undo_setup_rekey`. None if not: then the protocol is as it was.
+/// Leaves WARP disconnected (unless there was nothing to do).
+pub fn setup_rekey(id: &str, progress: &mut dyn FnMut(String)) -> Option<String> {
+    let file = keyed_file();
+    if !note_keyed(&file, id) {
+        return None;
+    }
+    // The key was a MASQUE one, so MASQUE is what to go back to if the setting can't be read.
+    let before = parse_protocol(&cmd(&["settings"]).1).unwrap_or_else(|| "MASQUE".to_string());
+    match ensure_wireguard_key(progress) {
+        Ok(true) => {
+            note_keyed(&file, &format!("{id} done"));
+            Some(before)
+        }
+        Ok(false) => {
+            // Nothing to do after all, or WARP refused WireGuard (managed): settled either way.
+            note_keyed(&file, &format!("{id} done"));
+            None
+        }
+        Err(_) => {
+            take_not_wireguard(); // not this path's message: WARP goes back to how it was
+            restore_protocol(&before);
+            crate::log!("WARP keeps its MASQUE key for now (protocol back to {before})");
+            None
+        }
+    }
+}
+
+/// WireGuard didn't connect after `setup_rekey` where MASQUE had: back to the protocol it had
+/// (`before`), with a key for it (Cloudflare was reachable a moment ago). Nothing to undo if it
+/// was on WireGuard already. Leaves WARP disconnected.
+pub fn undo_setup_rekey(before: &str) {
+    if before.eq_ignore_ascii_case("WireGuard") {
+        return;
+    }
+    crate::log!("WARP: WireGuard doesn't get through here; back to Cloudflare's default protocol");
+    cmd(&["disconnect"]);
+    restore_protocol(before);
+    log_failure("tunnel rotate-keys", cmd(&["tunnel", "rotate-keys"]));
+    crate::log!("WARP's key after going back: {:?}", key_kind());
+}
+
+/// Shows `message` for the WARP action running now if it fails (instead of its generic one).
+pub fn set_job_message(message: &str) {
+    *NOT_WIREGUARD.lock().unwrap_or_else(|e| e.into_inner()) = Some(message.to_string());
 }
 
 /// Logs a warp-cli command that failed, with what it said (it is otherwise ignored).
@@ -720,6 +859,50 @@ mod tests {
         assert_eq!(parse_key_kind(&show(&format!("3076{}", &masque[4..]))), None);
         assert_eq!(parse_key_kind(&show("")), None);
         assert_eq!(parse_key_kind("Error: Failed to communicate with the WARP API\n"), None);
+    }
+
+    #[test]
+    fn reads_account_type_and_protocol_source() {
+        assert!(is_free_account("Account type: Free\r\nID: x\r\n"));
+        assert!(!is_free_account("Account type: Team\r\n"));
+        assert!(!is_free_account("Error: not registered\n"));
+        // From WARP's own output: set with warp-cli (by the user or Splitwire).
+        assert!(protocol_chosen("(default)       Mode: Warp\r\n(consumer overrides)    WARP tunnel protocol: WireGuard\r\n"));
+        assert!(protocol_chosen("(user set)\tWARP tunnel protocol: MASQUE\n"));
+        // Cloudflare's default, as WARP 2026.9.3927 on Windows shows it after `protocol reset`.
+        assert!(!protocol_chosen("(network policy)        WARP tunnel protocol: MASQUE\r\n(not set)       MASQUE Protocol Settings:\r\n"));
+        assert!(!protocol_chosen("(default)\tWARP tunnel protocol: MASQUE\n"));
+        assert!(!protocol_chosen("(api defaults)\tWARP tunnel protocol: MASQUE\n"));
+        assert!(!protocol_chosen("Mode: Warp\n"));
+    }
+
+    #[test]
+    fn setup_tries_are_capped_and_settle() {
+        let dir = std::env::temp_dir().join(format!("splitwire-keyed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("warp_keyed.txt");
+        let _ = std::fs::remove_file(&file);
+        assert!(setup_tries_left(&file, "a"));
+        for _ in 0..SETUP_TRIES {
+            assert!(setup_tries_left(&file, "a"));
+            assert!(note_keyed(&file, "a"));
+        }
+        assert!(!setup_tries_left(&file, "a"));
+        assert!(setup_tries_left(&file, "b"), "other registrations unaffected");
+        assert!(note_keyed(&file, "b"));
+        assert!(note_keyed(&file, "b done"));
+        assert!(!setup_tries_left(&file, "b"));
+        // Unwritable: says so, so nothing is tried.
+        assert!(!note_keyed(&dir.join("missing-dir").join("x.txt"), "c"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_device_id() {
+        let out = "Account type: Free\r\nID: 11111111-2222-3333-4444-555555555555\r\nDevice ID: 11111111-2222-3333-4444-555555555555\r\nPublic key: ab\r\n";
+        assert_eq!(parse_device_id(out).as_deref(), Some("11111111-2222-3333-4444-555555555555"));
+        assert_eq!(parse_device_id("Device ID:   \n"), None);
+        assert_eq!(parse_device_id("Error: not registered\n"), None);
     }
 
     #[test]

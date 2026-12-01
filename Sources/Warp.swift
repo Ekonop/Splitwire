@@ -103,13 +103,18 @@ enum Warp {
         return r.status == 0 ? keyKind(in: r.out) : nil
     }
 
+    /// The "WARP tunnel protocol:" of `warp-cli settings`: "WireGuard", "MASQUE".
+    static var protocolName: String? {
+        for line in cmd(["settings"]).out.components(separatedBy: .newlines) where line.contains("WARP tunnel protocol:") {
+            let value = line.components(separatedBy: "WARP tunnel protocol:").last?.trimmingCharacters(in: .whitespaces) ?? ""
+            return value.isEmpty ? nil : value
+        }
+        return nil
+    }
+
     /// True if `warp-cli settings` says the tunnel protocol is WireGuard.
     static var protocolIsWireGuard: Bool {
-        for line in cmd(["settings"]).out.components(separatedBy: .newlines) where line.contains("WARP tunnel protocol:") {
-            return line.components(separatedBy: "WARP tunnel protocol:").last?
-                .trimmingCharacters(in: .whitespaces).caseInsensitiveCompare("WireGuard") == .orderedSame
-        }
-        return false
+        protocolName?.caseInsensitiveCompare("WireGuard") == .orderedSame
     }
 
     static func noKeyMessage(_ why: String) -> String {
@@ -152,6 +157,106 @@ enum Warp {
         if why.count > 120 { why = why.prefix(117) + "…" }
         Log.write("WARP could not get a WireGuard key: \(r.out.trimmingCharacters(in: .whitespacesAndNewlines)) (exit \(r.status))")
         return noKeyMessage(why)
+    }
+
+    // MARK: The WireGuard key at setup
+    //
+    // Re-keying needs Cloudflare's API, which a network that blocks WARP often blocks too. A fresh
+    // WARP is registered on a network that reaches Cloudflare (registration needs the API as
+    // well), so the first time Splitwire sees it connected is the moment to get it a WireGuard
+    // key: later, on the blocked network, it would need another trip to a hotspot.
+    //
+    // Only for a free WARP whose protocol is still Cloudflare's default (not one the user chose
+    // with warp-cli, nor a Zero Trust one), at most `setupTries` times per registration. The
+    // protocol has to stay WireGuard afterwards: on MASQUE, WARP replaces the key with a P-256
+    // one by itself (seen 2026-12-01: a 64-hex key became `3059…` after `protocol reset` +
+    // connect). If WireGuard then can't connect where MASQUE did, the controller puts MASQUE
+    // back (`undoSetupRekey`).
+
+    private static let setupTries = 3
+    /// Device ID -> tries so far; `settled` once done for good.
+    private static let keyedDefaultsKey = "warpKeyedRegistrations"
+    private static let settled = 1_000
+
+    /// The "Device ID:" of `warp-cli registration show`.
+    static func deviceID(in out: String) -> String? {
+        guard let line = out.components(separatedBy: .newlines).first(where: { $0.lowercased().contains("device id:") }),
+              let range = line.range(of: "device id:", options: .caseInsensitive) else { return nil }
+        let id = line[range.upperBound...].trimmingCharacters(in: .whitespaces)
+        return id.isEmpty ? nil : id
+    }
+
+    /// `warp-cli registration show` says "Account type: Free".
+    static func isFreeAccount(_ out: String) -> Bool {
+        out.components(separatedBy: .newlines).contains { line in
+            guard let r = line.range(of: "account type:", options: .caseInsensitive) else { return false }
+            return line[r.upperBound...].trimmingCharacters(in: .whitespaces).caseInsensitiveCompare("free") == .orderedSame
+        }
+    }
+
+    /// The protocol line of `warp-cli settings` shows a value someone chose ("(user set)",
+    /// "(consumer overrides)"), not Cloudflare's default.
+    static func protocolChosen(_ settings: String) -> Bool {
+        guard let line = settings.components(separatedBy: .newlines).first(where: { $0.contains("WARP tunnel protocol:") }) else { return false }
+        let l = line.trimmingCharacters(in: .whitespaces).lowercased()
+        return l.hasPrefix("(user set)") || l.hasPrefix("(consumer overrides)")
+    }
+
+    private static func keyedTries(_ id: String) -> Int {
+        (UserDefaults.standard.dictionary(forKey: keyedDefaultsKey) as? [String: Int])?[id] ?? 0
+    }
+
+    private static func setKeyedTries(_ id: String, _ n: Int) {
+        var all = (UserDefaults.standard.dictionary(forKey: keyedDefaultsKey) as? [String: Int]) ?? [:]
+        all[id] = n
+        UserDefaults.standard.set(all, forKey: keyedDefaultsKey)
+    }
+
+    /// With WARP connected: the device ID if this is a free WARP on Cloudflare's default
+    /// protocol with a MASQUE key, and Splitwire may still try to get it a WireGuard key. nil
+    /// otherwise (also when it can't tell).
+    static func setupRekeyNeeded() -> String? {
+        let r = cmd(["registration", "show"])
+        guard r.status == 0, isFreeAccount(r.out), keyKind(in: r.out) == .masque, let id = deviceID(in: r.out) else { return nil }
+        let settings = cmd(["settings"]).out
+        if protocolChosen(settings), !protocolIsWireGuard { return nil } // MASQUE chosen on purpose: leave it
+        return keyedTries(id) < setupTries ? id : nil
+    }
+
+    /// Gets the registration `id` a WireGuard key now (protocol set to WireGuard). The protocol it
+    /// had if it re-keyed, for `undoSetupRekey`; nil if not, and then the protocol is as it was.
+    /// Leaves WARP disconnected (unless there was nothing to do).
+    static func setupRekey(_ id: String, progress: (String) -> Void) -> String? {
+        let tries = keyedTries(id)
+        setKeyedTries(id, tries + 1) // first: a failure isn't retried forever
+        // The key was a MASQUE one, so MASQUE is what to go back to if the setting can't be read.
+        let before = protocolName ?? "MASQUE"
+        if let _ = ensureWireGuardKey(progress: progress) {
+            restoreProtocol(before)
+            Log.write("WARP keeps its MASQUE key for now (protocol back to \(before))")
+            return nil
+        }
+        // Re-keyed, or nothing to do / WireGuard refused (managed): settled either way.
+        setKeyedTries(id, settled)
+        return keyKind() == .masque ? nil : before
+    }
+
+    /// Back to the protocol WARP had before `setupRekey`: Cloudflare's default (`reset`, so it
+    /// isn't then taken for a choice the user made), or WireGuard as it was.
+    private static func restoreProtocol(_ before: String) {
+        if before.caseInsensitiveCompare("WireGuard") != .orderedSame { cmd(["tunnel", "protocol", "reset"]) }
+    }
+
+    /// WireGuard didn't connect after `setupRekey` where MASQUE had: back to the protocol it had
+    /// (`before`), with a key for it (Cloudflare was reachable a moment ago). Nothing to undo if
+    /// it was on WireGuard already. Leaves WARP disconnected.
+    static func undoSetupRekey(_ before: String) {
+        guard before.caseInsensitiveCompare("WireGuard") != .orderedSame else { return }
+        Log.write("WARP: WireGuard doesn't get through here; back to Cloudflare's default protocol")
+        cmd(["disconnect"])
+        restoreProtocol(before)
+        cmd(["tunnel", "rotate-keys"])
+        Log.write("WARP's key after going back: \(keyKind().map { "\($0)" } ?? "unknown")")
     }
 
     enum Failure: Error {

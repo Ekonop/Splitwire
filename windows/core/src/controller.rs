@@ -165,6 +165,8 @@ const TICK: Duration = Duration::from_millis(500);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 const WARP_SEARCH_FAILED: &str =
     "No endpoint got through. The network seems to block WARP by address; the log lists the ones tried.";
+const WARP_RECONNECT_FAILED: &str =
+    "WARP didn't reconnect after Splitwire tried to get it a WireGuard key. Turn it on again; the log has the details.";
 const WARP_DISCONNECT_FAILED: &str = "WARP did not confirm that it disconnected. Check the Cloudflare WARP app.";
 
 /// What a set of check results is valid for. Any change means new results.
@@ -559,7 +561,7 @@ impl Shared {
         let spawned = std::thread::Builder::new().name("splitwire-warp-status".into()).spawn(move || {
             let read = catch_unwind(|| (warp::status(), if endpoint { Some(warp::settings()) } else { None }));
             // Only tell the UI when something changed: this runs every few seconds.
-            let (changed, again, kick) = {
+            let (changed, again, kick, newly_connected) = {
                 let mut m = lock(&sh.model);
                 let before = m.state.warp.clone();
                 m.warp_refreshing = false;
@@ -574,7 +576,9 @@ impl Shared {
                 m.state.warp.loaded = true;
                 let moved = m.retarget();
                 let kick = moved && m.route.is_some();
-                (moved || m.state.warp != before, std::mem::take(&mut m.warp_refresh_again), kick)
+                let connected = |s: &Option<String>| s.as_deref() == Some("Connected");
+                let newly_connected = !connected(&before.status) && connected(&m.state.warp.status) && m.state.warp.busy.is_none();
+                (moved || m.state.warp != before, std::mem::take(&mut m.warp_refresh_again), kick, newly_connected)
             };
             if changed {
                 sh.notify();
@@ -584,6 +588,10 @@ impl Shared {
             }
             if again {
                 sh.refresh_warp(true);
+            }
+            // Connected, so Cloudflare is reachable: the time to get a fresh WARP a WireGuard key.
+            if newly_connected && catch_unwind(warp::setup_rekey_needed).ok().flatten().is_some() {
+                sh.run_warp(WarpJob::Connect, "Getting WARP a WireGuard key…", WARP_RECONNECT_FAILED, warp_setup_key_job);
             }
         });
         if spawned.is_err() {
@@ -883,7 +891,7 @@ fn warp_connect_job(progress: &mut dyn FnMut(String), stop: &dyn Fn() -> bool) -
     }
     if warp::wait_connected(14, stop) {
         crate::log!("WARP connected {}", if saved.is_some() { "with the saved endpoint" } else { "on its own addresses" });
-        return true;
+        return rekey_if_fresh(progress, stop);
     }
     if stop() {
         return false;
@@ -897,6 +905,51 @@ fn warp_connect_job(progress: &mut dyn FnMut(String), stop: &dyn Fn() -> bool) -
     crate::log!("WARP did not connect {}; searching (last status: {})",
         if saved.is_some() { "with the saved endpoint" } else { "on its own addresses" }, warp::status_detail());
     warp_search(progress, stop)
+}
+
+/// WARP connected (seen by the status poll, for example right after WARP's own setup).
+fn warp_setup_key_job(progress: &mut dyn FnMut(String), stop: &dyn Fn() -> bool) -> bool {
+    rekey_if_fresh(progress, stop)
+}
+
+/// WARP has just connected, so Cloudflare is reachable: if it's a free WARP on Cloudflare's
+/// default protocol with a MASQUE key, get it a WireGuard key now (`warp::setup_rekey`) and
+/// connect again. Saves a second trip to a hotspot later on a network that only lets WireGuard
+/// through. If WireGuard then doesn't connect here, puts MASQUE back. True if WARP ends connected.
+fn rekey_if_fresh(progress: &mut dyn FnMut(String), stop: &dyn Fn() -> bool) -> bool {
+    if stop() {
+        return false;
+    }
+    let Some(id) = warp::setup_rekey_needed() else { return true };
+    let rekeyed_from = warp::setup_rekey(&id, progress);
+    if stop() {
+        return false;
+    }
+    if warp::status().as_deref() == Some("Connected") {
+        return true; // nothing was done after all
+    }
+    warp::set_job_message(WARP_RECONNECT_FAILED);
+    progress("Reconnecting…".to_string());
+    if !warp::connect() {
+        return false;
+    }
+    if warp::wait_connected(30, stop) {
+        crate::log!("WARP connected again {}", if rekeyed_from.is_some() { "over WireGuard" } else { "as before" });
+        return true;
+    }
+    let Some(before) = rekeyed_from else { return false };
+    if stop() {
+        return false;
+    }
+    // No endpoint search here: Splitwire started this, not the user, and on this network MASQUE
+    // works, so put that back rather than spend minutes.
+    progress("Going back to MASQUE…".to_string());
+    warp::undo_setup_rekey(&before);
+    warp::set_job_message(WARP_RECONNECT_FAILED);
+    if !warp::connect() {
+        return false;
+    }
+    warp::wait_connected(30, stop)
 }
 
 fn warp_find_job(progress: &mut dyn FnMut(String), stop: &dyn Fn() -> bool) -> bool {
