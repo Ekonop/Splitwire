@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "site",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": ["-m", "http.server", "8765", "--bind", "127.0.0.1", "--directory", "/private/tmp/claude-501/-Users-arpan--claude-spares-spare-dHawqV/36b4c2ae-af15-48f6-a72d-d73d7d8cccba/scratchpad/serve"],
+      "port": 8765
+    }
+  ]
+}
