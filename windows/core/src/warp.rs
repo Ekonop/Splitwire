@@ -89,6 +89,14 @@ fn parse_mode(out: &str) -> Option<String> {
     if value.is_empty() { None } else { Some(value.to_string()) }
 }
 
+/// The "WARP tunnel protocol:" of `warp-cli settings`: "WireGuard", "MASQUE".
+fn parse_protocol(out: &str) -> Option<String> {
+    const KEY: &str = "WARP tunnel protocol:";
+    let line = out.lines().find(|l| l.contains(KEY))?;
+    let value = line.split(KEY).nth(1)?.trim();
+    if value.is_empty() { None } else { Some(value.to_string()) }
+}
+
 /// Endpoint override and mode, from one `warp-cli settings`.
 pub fn settings() -> (Option<String>, Option<String>) {
     let out = cmd(&["settings"]).1;
@@ -172,6 +180,123 @@ pub fn disconnect_and_wait(seconds: u32) -> bool {
     false
 }
 
+// -- WARP ignoring the WireGuard setting -------------------------------------------------------
+//
+// Some WARP versions (2025.9.558 on Windows, seen 2026-12-01) accept `tunnel protocol set
+// WireGuard` and show it in `warp-cli settings`, yet still dial MASQUE (QUIC). The endpoints we
+// try only answer WireGuard, so every one times out and the search runs for minutes for
+// nothing. WARP's own service log says which protocol it really dialed.
+
+/// WARP's service log (readable without admin rights on macOS; on Windows, if it isn't, the
+/// check below just doesn't happen).
+fn service_log() -> PathBuf {
+    if cfg!(windows) {
+        let base = std::env::var_os("ProgramData").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
+        base.join("Cloudflare").join("cfwarp_service_log.txt")
+    } else {
+        PathBuf::from("/Library/Application Support/Cloudflare/cfwarp_service_log.txt")
+    }
+}
+
+/// Where WARP's service log ends now: what it writes after this is about our own tries.
+/// None if it can't be read (then nothing is concluded from it).
+fn service_log_mark() -> Option<u64> {
+    match std::fs::metadata(service_log()) {
+        Ok(m) => Some(m.len()),
+        Err(e) => {
+            crate::log!("WARP service log {} can't be read ({e}); not checking which protocol WARP dials", service_log().display());
+            None
+        }
+    }
+}
+
+/// Which tunnel protocols WARP dialed in these service log lines: (MASQUE, WireGuard).
+/// Every attempt logs one of these spans: `happy_eyeballs_with_retry{protocol="masque" …}` and
+/// `connect_with_fallback{primary="masque" …}` (2025.9 on Windows), `happy_eyeballs_with_retry`,
+/// `connect_single_protocol` and `tunnel_loop{protocol="wireguard"}` (2026.9 on macOS).
+fn dialed_protocols(log: &str) -> (bool, bool) {
+    const SPANS: [&str; 4] = [
+        "happy_eyeballs_with_retry{protocol=\"",
+        "connect_single_protocol{protocol=\"",
+        "tunnel_loop{protocol=\"",
+        "connect_with_fallback{primary=\"",
+    ];
+    let (mut masque, mut wireguard) = (false, false);
+    for span in SPANS {
+        for (at, _) in log.match_indices(span) {
+            let rest = &log[at + span.len()..];
+            let value = rest.split('"').next().unwrap_or("");
+            masque |= value.eq_ignore_ascii_case("masque");
+            wireguard |= value.eq_ignore_ascii_case("wireguard");
+        }
+    }
+    (masque, wireguard)
+}
+
+/// True if, since `mark`, WARP's service log shows it dialing MASQUE and never WireGuard (we had
+/// asked for WireGuard). False when the log can't be read or says nothing either way.
+fn dialed_only_masque_since(mark: u64) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    const MAX: u64 = 2 << 20; // one try's lines, seconds old: 2 MB is plenty
+    let mut file = match std::fs::File::open(service_log()) {
+        Ok(f) => f,
+        Err(e) => {
+            crate::log!("WARP service log {} can't be opened ({e})", service_log().display());
+            return false;
+        }
+    };
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    // A shorter file was rotated since the mark: read what there is.
+    let start = if mark <= len { mark.max(len.saturating_sub(MAX)) } else { len.saturating_sub(MAX) };
+    let mut bytes = Vec::new();
+    if file.seek(SeekFrom::Start(start)).is_err() || file.take(MAX).read_to_end(&mut bytes).is_err() {
+        return false;
+    }
+    dialed_protocols(&String::from_utf8_lossy(&bytes)) == (true, false)
+}
+
+/// "2025.9.558.0" from `warp-cli --version`.
+fn version() -> Option<String> {
+    let (code, out) = cmd(&["--version"]);
+    if code != 0 {
+        return None;
+    }
+    out.split_whitespace().find(|w| w.chars().next().is_some_and(|c| c.is_ascii_digit())).map(str::to_string)
+}
+
+/// Set when the search stopped because WARP dialed MASQUE although set to WireGuard; taken by
+/// the controller to show instead of its generic message.
+static NOT_WIREGUARD: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn not_wireguard_message(version: Option<&str>) -> String {
+    let which = version.map(|v| format!(" ({v})")).unwrap_or_default();
+    format!("Cloudflare WARP{which} is set to WireGuard but keeps trying MASQUE, which doesn't get through here. Updating WARP usually fixes this: get the current version from one.one.one.one (on your phone's hotspot if Cloudflare's sites don't load here), install it over this one, then try again.")
+}
+
+/// The message for a search that stopped because WARP dialed MASQUE (and clears it).
+pub fn take_not_wireguard() -> Option<String> {
+    NOT_WIREGUARD.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+/// Logs a warp-cli command that failed, with what it said (it is otherwise ignored).
+fn log_failure(what: &str, (code, out): (i32, String)) {
+    if code != 0 {
+        crate::log!("warp-cli {what} failed (exit {code}): {}", one_line(&out));
+    }
+}
+
+/// Raw `warp-cli -j status` on one line, for the log: it carries the reason WARP gives
+/// while it sits at Connecting, which `status()` drops.
+pub fn status_detail() -> String {
+    let (code, out) = cmd(&["-j", "status"]);
+    format!("{} (exit {code})", one_line(&out))
+}
+
+fn one_line(s: &str) -> String {
+    let joined = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    joined.chars().take(400).collect()
+}
+
 /// Known-good first, then other IP:port pairs Cloudflare serves WireGuard on.
 pub fn candidates() -> Vec<String> {
     let mut list: Vec<String> = vec!["188.114.97.1:854".into(), "188.114.98.1:500".into()];
@@ -193,15 +318,35 @@ pub fn candidates() -> Vec<String> {
 /// trying an address that doesn't answer. `progress(i, endpoint)` before each try.
 /// The tunnel protocol stays WireGuard (the endpoints tried are WireGuard ones).
 pub fn find_endpoint(max_tries: usize, progress: &mut dyn FnMut(usize, &str), stop: &dyn Fn() -> bool) -> Option<String> {
-    cmd(&["tunnel", "protocol", "set", "WireGuard"]);
+    let set = cmd(&["tunnel", "protocol", "set", "WireGuard"]);
+    let set_ok = set.0 == 0;
+    log_failure("tunnel protocol set WireGuard", set);
+    // Only once WARP says it is on WireGuard is a MASQUE attempt WARP's fault (on a managed
+    // profile, say, the set can be refused and MASQUE is then expected).
+    let protocol = parse_protocol(&cmd(&["settings"]).1);
+    let on_wireguard = set_ok && protocol.as_deref().is_some_and(|p| p.eq_ignore_ascii_case("WireGuard"));
+    if !on_wireguard {
+        crate::log!("WARP tunnel protocol reads {protocol:?} after setting WireGuard");
+    }
+    *NOT_WIREGUARD.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    // Tries in a row where WARP dialed only MASQUE: two settle it (the second one's lines all
+    // come after the WireGuard set, so none can be left over from before).
+    let mut masque_tries = 0;
     for (i, ep) in candidates().iter().take(max_tries).enumerate() {
         if stop() {
             crate::log!("WARP endpoint search stopped");
             break;
         }
         progress(i + 1, ep);
-        cmd(&["disconnect"]);
-        cmd(&["tunnel", "endpoint", "set", ep]);
+        // Confirmed off, so what WARP logs after `mark` is this try's alone.
+        let off = disconnect_and_wait(5) && status().is_some();
+        log_failure(&format!("tunnel endpoint set {ep}"), cmd(&["tunnel", "endpoint", "set", ep]));
+        // If the override didn't land, every try below runs on WARP's own (blocked) addresses.
+        let (now, mode) = settings();
+        if now.as_deref() != Some(ep.as_str()) {
+            crate::log!("WARP endpoint override reads {now:?} after setting {ep} (mode {mode:?})");
+        }
+        let mark = if on_wireguard && off { service_log_mark() } else { None };
         if !connect() {
             // WARP itself refused (not set up, or another problem): no endpoint will help.
             break;
@@ -210,11 +355,172 @@ pub fn find_endpoint(max_tries: usize, progress: &mut dyn FnMut(usize, &str), st
             crate::log!("WARP connected via {ep}");
             return Some(ep.clone());
         }
-        crate::log!("WARP endpoint {ep} did not connect");
+        if stop() {
+            continue; // reported at the top of the loop
+        }
+        crate::log!("WARP endpoint {ep} did not connect; last status: {}", status_detail());
+        if mark.is_some_and(dialed_only_masque_since) {
+            masque_tries += 1;
+            crate::log!("WARP dialed MASQUE on {ep} although set to WireGuard");
+        } else {
+            masque_tries = 0;
+        }
+        if masque_tries == 2 {
+            // Every other endpoint would fail the same way: stop and say what to do.
+            let v = version();
+            crate::log!("WARP {} keeps dialing MASQUE; stopping the search", v.as_deref().unwrap_or("(version unknown)"));
+            *NOT_WIREGUARD.lock().unwrap_or_else(|e| e.into_inner()) = Some(not_wireguard_message(v.as_deref()));
+            break;
+        }
     }
     cmd(&["disconnect"]);
     cmd(&["tunnel", "endpoint", "reset"]);
     None
+}
+
+// -- Getting WARP ------------------------------------------------------------------------------
+
+/// Cloudflare's direct link to the current WARP release for Windows (an .msi).
+pub const DOWNLOAD_URL: &str = "https://downloads.cloudflareclient.com/v1/download/windows/ga";
+/// WARP's page, opened when the download fails.
+pub const PAGE_URL: &str = "https://one.one.one.one/";
+const NOT_CLOUDFLARE: &str = "what came back isn't Cloudflare's installer; the network may have replaced it";
+
+fn system32(name: &str) -> PathBuf {
+    let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    root.join("System32").join(name)
+}
+
+/// Where the installer is saved: the user's Downloads folder, else the temp folder.
+pub fn installer_path() -> PathBuf {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+    let dir = home.map(|h| PathBuf::from(h).join("Downloads")).filter(|d| d.is_dir()).unwrap_or_else(std::env::temp_dir);
+    dir.join("Cloudflare_WARP.msi")
+}
+
+/// curl's error line without the "curl: (28) " in front.
+fn curl_error(stderr: &str) -> Option<String> {
+    let line = stderr.lines().map(str::trim).rfind(|l| !l.is_empty())?;
+    let line = line.strip_prefix("curl: ").unwrap_or(line);
+    let line = match line.strip_prefix('(').and_then(|r| r.split_once(") ")) {
+        Some((code, rest)) if code.chars().all(|c| c.is_ascii_digit()) => rest,
+        _ => line,
+    };
+    Some(line.trim_end_matches('.').to_string())
+}
+
+/// Downloads Cloudflare's installer to `dest` with curl.exe (part of Windows since 10 1803),
+/// calling `progress` with the megabytes so far about twice a second. Gives up on a stall
+/// (under 1 KB/s for a minute) or when `stop` says so. Err: why, for the user.
+pub fn download_installer(dest: &Path, progress: &mut dyn FnMut(u64), stop: &dyn Fn() -> bool) -> Result<(), String> {
+    // Schannel's certificate revocation check fails when the revocation servers are blocked,
+    // as they may be on the networks this is for: best effort. Curl before 7.70 (Windows 10
+    // 1803's) doesn't know the option and exits 2: then once more without it.
+    match curl_download(dest, true, progress, stop) {
+        Err((2, _)) if cfg!(windows) => curl_download(dest, false, progress, stop).map_err(|(_, why)| why),
+        other => other.map_err(|(_, why)| why),
+    }
+}
+
+/// One curl run: Err((curl's exit code, why)).
+fn curl_download(dest: &Path, revoke_best_effort: bool, progress: &mut dyn FnMut(u64), stop: &dyn Fn() -> bool) -> Result<(), (i32, String)> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let curl = if cfg!(windows) { system32("curl.exe") } else { PathBuf::from("/usr/bin/curl") };
+    let _ = std::fs::remove_file(dest);
+    let mut cmd = std::process::Command::new(&curl);
+    cmd.args(["-fsSL", "--connect-timeout", "20", "--speed-limit", "1024", "--speed-time", "60"]);
+    if revoke_best_effort && cfg!(windows) {
+        cmd.arg("--ssl-revoke-best-effort");
+    }
+    cmd.arg("-o")
+        .arg(dest)
+        .arg(DOWNLOAD_URL)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = cmd.spawn().map_err(|e| (-1, format!("could not start curl: {e}")))?;
+    loop {
+        if stop() {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_file(dest);
+            return Err((-1, "stopped".into()));
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                // -s -S: stderr only ever has the one error line, so it can't fill the pipe first.
+                let mut err = String::new();
+                if let Some(mut e) = child.stderr.take() {
+                    let _ = e.read_to_string(&mut err);
+                }
+                if status.success() {
+                    return Ok(());
+                }
+                let _ = std::fs::remove_file(dest);
+                let code = status.code().unwrap_or(-1);
+                return Err((code, curl_error(&err).unwrap_or_else(|| format!("curl exit code {code}"))));
+            }
+            Ok(None) => {}
+            Err(e) => return Err((-1, e.to_string())),
+        }
+        progress(std::fs::metadata(dest).map(|m| m.len() / 1_000_000).unwrap_or(0));
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// The file is Cloudflare's installer: an MSI by its first bytes and, on Windows, with a valid
+/// Authenticode signature whose signer is "Cloudflare, Inc." (the name on the real MSI). (A network's block page or captive portal also
+/// downloads fine.)
+pub fn check_installer(path: &Path) -> Result<(), String> {
+    use std::io::Read;
+    const MSI: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]; // OLE compound file
+    let mut head = [0u8; 8];
+    let is_msi = std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && head == MSI;
+    if !is_msi {
+        crate::log!("WARP installer: not an MSI ({:02x?})", head);
+        return Err(NOT_CLOUDFLARE.into());
+    }
+    if cfg!(windows) {
+        let ps = system32(r"WindowsPowerShell\v1.0\powershell.exe");
+        // No double quotes in the script: they would need escaping on the command line.
+        let quoted = path.to_string_lossy().replace('\'', "''");
+        let script = format!(
+            "$ProgressPreference = 'SilentlyContinue'; $s = Get-AuthenticodeSignature -LiteralPath '{quoted}'; [string]$s.Status + '|' + $s.SignerCertificate.GetNameInfo('SimpleName', $false)"
+        );
+        let (code, out) = crate::run_hidden(&ps.to_string_lossy(), &["-NoProfile", "-NonInteractive", "-Command", &script]);
+        // Stderr is mixed in (PowerShell can print progress records there): look for the line.
+        let signed = out.lines().any(|l| l.trim() == "Valid|Cloudflare, Inc.");
+        let out = out.trim();
+        if code != 0 || !signed {
+            crate::log!("WARP installer: signature check said {out:?} (exit {code})");
+            return Err(NOT_CLOUDFLARE.into());
+        }
+    }
+    Ok(())
+}
+
+/// Runs the installer (msiexec shows Cloudflare's setup, which asks for admin permission) and
+/// waits for it to close. Ok(true): installed; Ok(false): cancelled.
+pub fn run_installer(path: &Path) -> Result<bool, String> {
+    let status = std::process::Command::new(system32("msiexec.exe"))
+        .arg("/i")
+        .arg(path)
+        .status()
+        .map_err(|e| format!("could not start it: {e}"))?;
+    match status.code() {
+        Some(0) | Some(1641) | Some(3010) => Ok(true), // 1641 and 3010: done, restart needed
+        Some(1602) => Ok(false),                         // the user cancelled
+        Some(1603) | Some(1625) => Err("it didn't finish, or Windows didn't allow it".into()),
+        Some(1618) => Err("another installation is running; try again when it has finished".into()),
+        Some(code) => Err(format!("it stopped with code {code}")),
+        None => Err("it stopped".into()),
+    }
 }
 
 #[cfg(test)]
@@ -263,5 +569,57 @@ mod tests {
             assert!(!full_tunnel(Some(m)), "{m}");
         }
         assert!(!full_tunnel(None));
+    }
+
+    #[test]
+    fn reads_the_protocols_warp_dialed() {
+        // WARP 2025.9.558 on Windows, set to WireGuard, still dialing MASQUE.
+        let old = "2026-12-01T10:39:20.938Z DEBUG firewall::change: Firewall allow tunnel UDP ipv4=[188.114.97.1] ipv6=[]\n\
+            2026-12-01T10:39:20.966Z DEBUG main_loop:connect_with_fallback{primary=\"masque\" fallback=\"H2\"}:happy_eyeballs_with_retry{protocol=\"masque\" pq=true}: warp_edge::happy_eyeballs: Attempting Happy Eyeballs to 188.114.97.1:854 / [::]:0\n\
+            2026-12-01T10:39:21.972Z DEBUG slog: connection timedout\n";
+        assert_eq!(dialed_protocols(old), (true, false));
+        // WARP 2026.9 on macOS, over WireGuard.
+        let new = "2026-12-01T10:21:12.700Z DEBUG main_loop:connect_single_protocol{protocol=\"wireguard\"}:happy_eyeballs_with_retry{protocol=\"wireguard\" pq=true}: warp_edge::happy_eyeballs: Attempting\n\
+            2026-12-01T10:21:27.087Z DEBUG tunnel_loop{protocol=\"wireguard\"}: warp_edge::connection_provider: Aborted connection driver task\n";
+        assert_eq!(dialed_protocols(new), (false, true));
+        // Any WireGuard attempt at all means WARP honours the setting: not flagged.
+        assert_eq!(dialed_protocols(&format!("{old}{new}")), (true, true));
+        assert_eq!(dialed_protocols("DEBUG captive_portal: Running captive portal detections\n"), (false, false));
+        assert_eq!(dialed_protocols("tunnel_loop{protocol=\"wiregu"), (false, false));
+    }
+
+    #[test]
+    fn not_wireguard_message_names_the_version() {
+        assert!(not_wireguard_message(Some("2025.9.558.0")).starts_with("Cloudflare WARP (2025.9.558.0) is set to WireGuard"));
+        assert!(not_wireguard_message(None).starts_with("Cloudflare WARP is set to WireGuard"));
+    }
+
+    #[test]
+    fn parses_protocol() {
+        // From WARP 2025.9.558 on Windows.
+        let out = "(default)       Mode: Warp\r\n(consumer overrides)    WARP tunnel protocol: WireGuard\r\n(not set)       MASQUE Protocol Settings:\r\n";
+        assert_eq!(parse_protocol(out).as_deref(), Some("WireGuard"));
+        assert_eq!(parse_protocol("(default)\tWARP tunnel protocol: MASQUE\n").as_deref(), Some("MASQUE"));
+        assert_eq!(parse_protocol("Mode: Warp\n"), None);
+    }
+
+    #[test]
+    fn curl_errors_read_well() {
+        assert_eq!(curl_error("curl: (28) Connection timed out after 20001 milliseconds\n").as_deref(),
+            Some("Connection timed out after 20001 milliseconds"));
+        assert_eq!(curl_error("curl: (22) The requested URL returned error: 403").as_deref(),
+            Some("The requested URL returned error: 403"));
+        assert_eq!(curl_error("\n").as_deref(), None);
+    }
+
+    #[test]
+    fn a_block_page_is_not_the_installer() {
+        let dir = std::env::temp_dir().join(format!("splitwire-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let page = dir.join("Cloudflare_WARP.msi");
+        std::fs::write(&page, "<html>This site is blocked</html>").unwrap();
+        assert!(check_installer(&page).is_err());
+        assert!(check_installer(&dir.join("missing.msi")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

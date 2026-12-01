@@ -144,6 +144,7 @@ jobs:
         run: |
           $env:SPLITWIRE_ZIP = "$PWD/package/Splitwire-windows-x64.zip"
           $env:SPLITWIRE_DIR = Join-Path $env:RUNNER_TEMP 'sw-install'
+          $env:SPLITWIRE_NO_WARP = '1'   # don't download and start Cloudflare's installer here
           $exe = Join-Path $env:SPLITWIRE_DIR 'Splitwire.exe'
           function Running { @(Get-Process -Name Splitwire -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }) }
           & ../install.ps1

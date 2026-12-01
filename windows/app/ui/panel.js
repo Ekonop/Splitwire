@@ -34,8 +34,10 @@ function warpOn(s) {
 function warpView(s) {
   const w = s.warp, st = w.status;
   if (!w.installed) {
-    return { orb: "missing", icon: ICON.cloudSlash, head: "WARP isn't installed",
-      sub: "Get the free Cloudflare WARP app to send all traffic through Cloudflare. The bypass works without it.", sw: null };
+    const sub = w.get === "downloading" ? "Downloading Cloudflare's installer to your Downloads folder. It starts when it's done."
+      : w.get === "installing" ? "Finish Cloudflare's installer (Windows asks for permission), then accept WARP's terms in its app. Splitwire picks it up from there."
+      : "Get the free Cloudflare WARP app to send all traffic through Cloudflare. The bypass works without it.";
+    return { orb: "missing", icon: ICON.cloudSlash, head: "WARP isn't installed", sub, sw: null };
   }
   if (w.stopping) return { orb: "busy", icon: ICON.cloud, head: "Turning off…", sub: "Stopping the connect. WARP ends off.", sw: { on: false, disabled: true } };
   if (w.job === "disconnect") return { orb: "busy", icon: ICON.cloud, head: "Turning off…", sub: "Disconnecting WARP.", sw: { on: false, disabled: true } };
@@ -186,7 +188,14 @@ function renderHero(s) {
     sw.setAttribute("aria-checked", String(v.sw.on));
     sw.disabled = v.sw.disabled;
   }
-  $("get-warp").hidden = s.warp.installed;
+  const get = $("get-warp");
+  get.hidden = s.warp.installed;
+  if (!get.hidden) {
+    const g = s.warp.get;
+    const text = g === "downloading" ? `Downloading… ${s.warp.get_mb} MB` : g === "installing" ? "Installer is open…" : "Get Cloudflare WARP";
+    if (get.textContent !== text) get.innerHTML = `<span>${text}</span>`;
+    get.disabled = g !== "idle";
+  }
 
   const w = s.warp;
   const foot = $("hero-foot");
@@ -397,8 +406,7 @@ document.addEventListener("keydown", (e) => {
   }
   $("refresh").innerHTML = ICON.refresh;
   $("chevron").innerHTML = ICON.chevron;
-  $("get-warp").innerHTML = `<span>Get Cloudflare WARP</span>${ICON.arrowUpRight}`;
-  $("get-warp").title = "Opens one.one.one.one in your browser";
+  $("get-warp").title = "Downloads Cloudflare's WARP installer (about 70 MB) and starts it";
 })();
 
 // ---------- Start ----------

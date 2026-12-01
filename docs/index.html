@@ -306,13 +306,13 @@
         <p class="alt-h"><span class="tag tag-good">no warning</span> Or install from Terminal</p>
         <div class="cmd"><code class="mono">curl -fsSL https://raw.githubusercontent.com/arpanz/Splitwire/main/install.sh | bash</code>
           <button class="copy" type="button" data-copy="curl -fsSL https://raw.githubusercontent.com/arpanz/Splitwire/main/install.sh | bash" aria-label="Copy command"><span>Copy</span></button></div>
-        <p class="alt-note">Files fetched with curl aren't quarantined, so macOS opens the app without the "can't be opened" warning a browser download gets. No password needed.</p>
+        <p class="alt-note">Files fetched with curl aren't quarantined, so macOS opens the app without the "can't be opened" warning a browser download gets. No password needed. If WARP isn't installed, it offers to get Cloudflare's installer too.</p>
       </div>
       <ol class="how" data-steps="macos">
         <li><b>Unzip</b> and move <b>Splitwire.app</b> to Applications, then open it.</li>
         <li>When macOS says it can't be opened, click <b>Done</b>. Then go to <b>System Settings → Privacy &amp; Security</b>, scroll down and click <b>Open Anyway</b>.</li>
-        <li>Install Cloudflare's free <a class="link" href="https://one.one.one.one/">WARP app</a>, open it once and accept its terms. <span class="mute">(Skip this if you only want the bypass.)</span></li>
-        <li>Click the shield in the menu bar and turn <b>WARP</b> on.</li>
+        <li>Click the shield in the menu bar. No WARP yet? Click <b>Get Cloudflare WARP</b>: Splitwire downloads Cloudflare's installer and opens it (it asks for your password). Then accept WARP's terms in its app. <span class="mute">(Skip this if you only want the bypass. Download blocked? Use your phone's hotspot once, or get it from <a class="link" href="https://one.one.one.one/">one.one.one.one</a>.)</span></li>
+        <li>Turn <b>WARP</b> on.</li>
       </ol>
     </div>
 
@@ -331,13 +331,13 @@
         <p class="alt-h"><span class="tag tag-good">no warning</span> Or install from PowerShell</p>
         <div class="cmd"><code class="mono">irm https://raw.githubusercontent.com/arpanz/Splitwire/main/install.ps1 | iex</code>
           <button class="copy" type="button" data-copy="irm https://raw.githubusercontent.com/arpanz/Splitwire/main/install.ps1 | iex" aria-label="Copy command"><span>Copy</span></button></div>
-        <p class="alt-note">Open PowerShell from the Start menu and paste it. No admin rights. Installs to your user folder and adds Splitwire to the Start menu.</p>
+        <p class="alt-note">Open PowerShell from the Start menu and paste it. No admin rights. Installs to your user folder and adds Splitwire to the Start menu. If WARP isn't installed, it offers to get Cloudflare's installer too.</p>
       </div>
       <ol class="how" data-steps="windows">
         <li><b>Extract the whole zip</b> to a folder and run <b>Splitwire.exe</b>. Keep <code>ciadpi.exe</code> next to it.</li>
         <li>If SmartScreen says "Windows protected your PC", click <b>More info → Run anyway</b>.</li>
-        <li>Install Cloudflare's free <a class="link" href="https://one.one.one.one/">WARP app</a>, open it once and accept its terms. <span class="mute">(Skip this if you only want the bypass.)</span></li>
-        <li>Click the shield in the taskbar tray (under <b>^</b> if hidden) and turn <b>WARP</b> on.</li>
+        <li>Click the shield in the taskbar tray (under <b>^</b> if hidden). No WARP yet? Click <b>Get Cloudflare WARP</b>: Splitwire downloads Cloudflare's installer and starts it (Windows asks for admin permission). Then accept WARP's terms in its app. <span class="mute">(Skip this if you only want the bypass. Download blocked? Use your phone's hotspot once, or get it from <a class="link" href="https://one.one.one.one/">one.one.one.one</a>.)</span></li>
+        <li>Turn <b>WARP</b> on.</li>
       </ol>
     </div>
 

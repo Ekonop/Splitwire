@@ -8,10 +8,37 @@ import Foundation
 /// connects over WireGuard when forced to one of them with `warp-cli tunnel endpoint set`.
 /// (MASQUE did not connect there.) `findEndpoint` tries candidates until one connects.
 enum Warp {
-    static let cli = ["/usr/local/bin/warp-cli", "/opt/homebrew/bin/warp-cli"]
-        .first { FileManager.default.isExecutableFile(atPath: $0) }
+    /// Looked up each time: WARP can be installed (from the panel) while Splitwire runs.
+    static var cli: String? {
+        ["/usr/local/bin/warp-cli", "/opt/homebrew/bin/warp-cli"].first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
 
     static var installed: Bool { cli != nil }
+
+    /// Cloudflare's direct link to the current WARP release for macOS (a .pkg).
+    static let downloadURL = URL(string: "https://downloads.cloudflareclient.com/v1/download/macos/ga")!
+    /// The signer `pkgutil --check-signature` prints for Cloudflare's package (team ID included).
+    static let pkgSigner = "Developer ID Installer: Cloudflare Inc. (68WVV388M8)"
+    /// The package at `path` has a valid Developer ID signature from Cloudflare's team.
+    static func signedByCloudflare(pkg path: String) -> Bool {
+        let sig = run("/usr/sbin/pkgutil", ["--check-signature", path])
+        let ok = sig.status == 0
+            && sig.out.contains("Status: signed by a developer certificate issued by Apple")
+            && sig.out.contains(pkgSigner)
+        if !ok { Log.write("WARP download: not a package signed by Cloudflare (pkgutil: \(sig.out.prefix(300)))") }
+        return ok
+    }
+
+    /// Where "Get Cloudflare WARP" keeps the installer it downloaded.
+    static var cachedInstaller: URL {
+        let fm = FileManager.default
+        return (fm.urls(for: .cachesDirectory, in: .userDomainMask).first ?? fm.temporaryDirectory)
+            .appendingPathComponent(Bundle.main.bundleIdentifier ?? "io.github.arpanz.splitwire", isDirectory: true)
+            .appendingPathComponent("Cloudflare_WARP.pkg")
+    }
+
+    /// Where to get it by hand when the download fails.
+    static let pageURL = URL(string: "https://one.one.one.one/")!
 
     /// Known-good first (worked here on 2026-11-30), then other WireGuard ports Cloudflare serves.
     static let candidates: [String] = {

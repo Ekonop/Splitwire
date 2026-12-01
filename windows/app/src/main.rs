@@ -28,8 +28,6 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindow, We
 const PANEL: &str = "panel";
 const SETTINGS: &str = "settings";
 const PANEL_WIDTH: f64 = 360.0;
-/// Where "Get Cloudflare WARP" goes. Fixed here: the UI can't open other URLs.
-const WARP_DOWNLOAD_URL: &str = "https://one.one.one.one/";
 /// A click on the tray icon that closed the panel (by taking focus from it) must not reopen it.
 const REOPEN_GUARD: Duration = Duration::from_millis(300);
 
@@ -479,9 +477,10 @@ fn show_log(shell: tauri::State<'_, Shell>) {
     }
 }
 
-/// "Get Cloudflare WARP": its download page in the default browser.
+/// "Get Cloudflare WARP": downloads Cloudflare's installer and runs it (the controller's
+/// `get_warp`; it opens WARP's page if the download fails).
 #[tauri::command]
-fn get_warp() { open_path(WARP_DOWNLOAD_URL); }
+fn get_warp(shell: tauri::State<'_, Shell>) { shell.send(Command::GetWarp); }
 
 #[tauri::command]
 fn quit(app: AppHandle) {
@@ -541,20 +540,7 @@ async fn snap(window: WebviewWindow, name: String) -> Result<String, String> {
     result.map(|_| path.display().to_string())
 }
 
-/// Opens a file (or an http(s) URL) with its default app.
-fn open_path(path: &str) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // explorer.exe opens a file with its default app, a URL in the default browser; no
-        // console window.
-        let _ = std::process::Command::new("explorer.exe").arg(path).creation_flags(0x0800_0000).spawn();
-    }
-    #[cfg(target_os = "macos")]
-    { let _ = std::process::Command::new("/usr/bin/open").arg(path).spawn(); }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    { let _ = std::process::Command::new("xdg-open").arg(path).spawn(); }
-}
+fn open_path(path: &str) { splitwire_core::open_path(path) }
 
 // MARK: - Tray
 
@@ -577,7 +563,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayParts> {
                 "warp" => {
                     let Some(s) = shell.backend.get().map(|b| b.state()) else { return };
                     if !s.warp.installed {
-                        get_warp();
+                        shell.send(Command::GetWarp);
                     } else if warp_on(&s) {
                         shell.send(Command::WarpDisconnect);
                     } else {

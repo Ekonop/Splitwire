@@ -23,6 +23,25 @@ pub mod proxy;
 pub mod settings;
 pub mod warp;
 
+/// Opens a file (or an http(s) URL) with its default app.
+pub fn open_path(path: &str) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // explorer.exe opens a file with its default app, a URL in the default browser; no
+        // console window.
+        let _ = std::process::Command::new("explorer.exe").arg(path).creation_flags(0x0800_0000).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("/usr/bin/open").arg(path).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    }
+}
+
 /// Runs `program` with no console window (CREATE_NO_WINDOW on Windows) and returns
 /// (exit code, stdout+stderr). Exit code -1 if it could not be started.
 pub fn run_hidden(program: &str, args: &[&str]) -> (i32, String) {

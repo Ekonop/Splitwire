@@ -116,8 +116,9 @@ blocked Wi-Fi as well, because the tunnel uses other addresses (see above).
   </p>
 
 - **Mac and Windows:** the WARP app does its own setup when you first open it and accept its
-  terms. If it can't finish on your network, **turn on your phone's hotspot, connect the computer
-  to it, open WARP and accept**, then switch back to the usual Wi-Fi and use Splitwire as normal.
+  terms. If it can't finish on your network (or Cloudflare's download is blocked too), **turn on
+  your phone's hotspot, connect the computer to it, install and open WARP and accept**, then
+  switch back to the usual Wi-Fi and use Splitwire as normal.
 
 ---
 
@@ -214,9 +215,13 @@ shortcut and excluded apps.
    curl -fsSL https://raw.githubusercontent.com/arpanz/Splitwire/main/install.sh | bash
    ```
 
-2. Install Cloudflare's free [WARP app](https://one.one.one.one/), open it once and accept its
-   terms. (Skip this if you only want the bypass. If WARP can't finish its setup, do this step
-   on your phone's hotspot: [why](#if-setup-is-blocked-use-mobile-data-once).)
+2. If you don't have Cloudflare's free WARP app yet, the installer offers to get it: press
+   Return, and it downloads Cloudflare's own installer and opens it. That installer asks for your
+   Mac's password (Splitwire itself never does). Then open WARP once and accept its terms.
+   Skipped it? Click **Get Cloudflare WARP** in Splitwire's panel later, or get it from
+   [one.one.one.one](https://one.one.one.one/). (Skip WARP if you only want the bypass. If the
+   download or WARP's setup is blocked on your network, do this step on your phone's hotspot:
+   [why](#if-setup-is-blocked-use-mobile-data-once).)
 3. Click the shield in the menu bar and turn **WARP** on.
 
 ### On Windows
@@ -227,9 +232,13 @@ shortcut and excluded apps.
    irm https://raw.githubusercontent.com/arpanz/Splitwire/main/install.ps1 | iex
    ```
 
-2. Install Cloudflare's free [WARP app](https://one.one.one.one/), open it once and accept its
-   terms. (Skip this if you only want the bypass. If WARP can't finish its setup, do this step
-   on your phone's hotspot: [why](#if-setup-is-blocked-use-mobile-data-once).)
+2. If you don't have Cloudflare's free WARP app yet, the installer offers to get it: press
+   Enter, and it downloads Cloudflare's own installer and starts it. Windows asks for admin
+   permission for that installer (Splitwire itself never needs it). Then open WARP once and
+   accept its terms. Skipped it? Click **Get Cloudflare WARP** in Splitwire's panel later, or get
+   it from [one.one.one.one](https://one.one.one.one/). (Skip WARP if you only want the bypass.
+   If the download or WARP's setup is blocked on your network, do this step on your phone's
+   hotspot: [why](#if-setup-is-blocked-use-mobile-data-once).)
 3. Click the shield in the taskbar tray (under **^** if hidden) and turn **WARP** on.
 
 ### On Android
@@ -409,7 +418,7 @@ backup:**
 
 | Part | What it does |
 |---|---|
-| **WARP** (top card, ⌘T) | Cloudflare WARP's state, endpoint and the main switch: on connects WARP (with the saved endpoint, or searching for one), off disconnects it. **Find a working endpoint** searches on demand. Without the WARP client it offers the download. See [Cloudflare WARP](#cloudflare-warp) |
+| **WARP** (top card, ⌘T) | Cloudflare WARP's state, endpoint and the main switch: on connects WARP (with the saved endpoint, or searching for one), off disconnects it. **Find a working endpoint** searches on demand. Without the WARP client, **Get Cloudflare WARP** downloads Cloudflare's installer, checks it is signed by Cloudflare, and opens it (if the download fails, it opens WARP's page instead). See [Cloudflare WARP](#cloudflare-warp) |
 | **Bypass** (⌘B) | The ByeDPI bypass and its own switch: starts ByeDPI and points macOS at it, or puts everything back |
 | **Test sites** | Collapsed to a summary ("5 / 6 open"); click to see each site: open, blocked (with the reason) or unreachable, and when they were last checked. They're checked through the bypass when it's on, otherwise through WARP. ↻ (⌘R) checks now |
 | **Settings…** (⌘,) | Opens the Settings window (below) |
@@ -439,7 +448,9 @@ The text boxes don't do smart dashes or quotes, so `--tlsrec` stays `--tlsrec`.
 ## Cloudflare WARP
 
 On macOS and Windows, Splitwire drives the official [WARP client](https://one.one.one.one/)
-through `warp-cli`; install it first and accept Cloudflare's terms once in its own app. (Android
+through `warp-cli`. If it isn't installed, the installers and the panel's **Get Cloudflare WARP**
+button download Cloudflare's own installer, check it is signed by Cloudflare, and open it. It asks for your password or admin permission, because WARP runs as a system service; then
+accept Cloudflare's terms once in WARP's own app. (Android
 has WARP built in; see [Android](#android).) WARP is the panel's main switch. Splitwire checks its state every 10 seconds (every 2 while the panel is open), so the menu
 bar shield is right even when you change WARP elsewhere.
 

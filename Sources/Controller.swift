@@ -77,6 +77,8 @@ final class Controller {
             self?.refreshWarp(endpoint: false)
         }
         refreshWarp()
+        // The installer "Get Cloudflare WARP" downloaded (about 180 MB) isn't needed once WARP is there.
+        if model.warpInstalled { try? FileManager.default.removeItem(at: Warp.cachedInstaller) }
     }
 
     /// Restores everything before the app exits. Blocks until queued work is done.
@@ -412,12 +414,99 @@ final class Controller {
         refreshLogin()
     }
 
+    // MARK: Getting WARP
+
+    private var warpDownload: URLSessionDownloadTask?
+    private var warpDownloadProgress: NSKeyValueObservation?
+    /// The downloaded installer, so "Open the Installer Again" doesn't download it twice.
+    private var warpPkg: URL?
+
+    /// "Get Cloudflare WARP": downloads Cloudflare's installer, checks it is signed by
+    /// Cloudflare, keeps it in Splitwire's caches folder (not Downloads, which would make macOS
+    /// ask for access), and opens it. The installer asks for the password; WARP then asks
+    /// the user to accept its terms in its own app (Splitwire never does that for them). If the
+    /// download fails (Cloudflare's sites may be blocked here), opens WARP's page instead.
+    func getWarp() {
+        guard !model.warpInstalled, warpDownload == nil else { return }
+        model.warpMessage = nil
+        if model.warpGet == .opened, let pkg = warpPkg, FileManager.default.fileExists(atPath: pkg.path) {
+            NSWorkspace.shared.open(pkg)
+            return
+        }
+        model.warpGet = .downloading(0)
+        Log.write("downloading Cloudflare WARP from \(Warp.downloadURL.absoluteString)")
+        let task = URLSession.shared.downloadTask(with: Warp.downloadURL) { [weak self] tmp, response, error in
+            // The temporary file is deleted when this returns: move it now, off the main thread.
+            let result = Controller.keepWarpInstaller(tmp, response, error)
+            DispatchQueue.main.async { self?.warpDownloaded(result) }
+        }
+        warpDownloadProgress = task.progress.observe(\.fractionCompleted) { [weak self] progress, _ in
+            let percent = Int(progress.fractionCompleted * 100)
+            DispatchQueue.main.async {
+                guard let self, self.warpDownload != nil, self.model.warpGet != .downloading(percent) else { return }
+                self.model.warpGet = .downloading(percent)
+            }
+        }
+        warpDownload = task
+        task.resume()
+    }
+
+    /// The checked installer in the caches folder, or why not.
+    private static func keepWarpInstaller(_ tmp: URL?, _ response: URLResponse?, _ error: Error?) -> Result<URL, WarpGetError> {
+        if let error { return .failure(WarpGetError(error.localizedDescription)) }
+        guard let tmp, let http = response as? HTTPURLResponse else { return .failure(WarpGetError("no answer")) }
+        guard http.statusCode == 200 else { return .failure(WarpGetError("HTTP \(http.statusCode)")) }
+        // A network's block page or captive portal also answers 200: only keep what Cloudflare
+        // signed. Checked before anything is moved or replaced.
+        guard Warp.signedByCloudflare(pkg: tmp.path) else {
+            return .failure(WarpGetError("what came back isn't Cloudflare's installer; the network may have replaced it"))
+        }
+        let fm = FileManager.default
+        let dest = Warp.cachedInstaller
+        do {
+            try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? fm.removeItem(at: dest)
+            try fm.moveItem(at: tmp, to: dest)
+        } catch {
+            return .failure(WarpGetError("could not save it: \(error.localizedDescription)"))
+        }
+        return .success(dest)
+    }
+
+    private func warpDownloaded(_ result: Result<URL, WarpGetError>) {
+        warpDownload = nil
+        warpDownloadProgress = nil
+        // WARP turned up another way while this downloaded: nothing to open or report.
+        guard !model.warpInstalled else { return }
+        switch result {
+        case .success(let pkg):
+            Log.write("WARP installer saved to \(pkg.path); opening it")
+            warpPkg = pkg
+            model.warpGet = .opened
+            NSWorkspace.shared.open(pkg)
+        case .failure(let why):
+            Log.write("WARP download failed: \(why.text)")
+            model.warpGet = .idle
+            model.warpMessage = "Couldn't download WARP (\(why.text)). Its page is open in your browser instead. If that doesn't load either, this network blocks Cloudflare: download WARP once on your phone's hotspot."
+            NSWorkspace.shared.open(Warp.pageURL)
+        }
+    }
+
     // MARK: WARP (main; jobs on a global queue, never on `work`)
 
     /// Reads WARP's state off the main thread. The endpoint override only changes when we
     /// change it (or the user does in a terminal), so it is read on open and after actions.
     func refreshWarp(endpoint: Bool = true) {
-        guard model.warpInstalled, !warpRefreshing else { return }
+        if !model.warpInstalled {
+            // It may have been installed since (for example from the panel's button).
+            guard Warp.installed else { return }
+            Log.write("Cloudflare WARP found")
+            warpDownload?.cancel()
+            model.warpInstalled = true
+            model.warpGet = .idle
+            model.warpMessage = nil
+        }
+        guard !warpRefreshing else { return }
         warpRefreshing = true
         DispatchQueue.global(qos: .userInitiated).async {
             let st = Warp.status()
@@ -495,4 +584,14 @@ final class Controller {
 
     func showLog() { NSWorkspace.shared.open(Log.url) }
     func quit() { NSApp.terminate(nil) }
+}
+
+struct WarpGetError: Error {
+    let text: String
+    /// Fits inside parentheses mid-sentence: "Couldn't download WARP (the request timed out)."
+    init(_ text: String) {
+        var t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        while t.hasSuffix(".") { t.removeLast() }
+        self.text = t.prefix(1).lowercased() + t.dropFirst()
+    }
 }

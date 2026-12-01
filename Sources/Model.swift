@@ -92,6 +92,14 @@ enum Phase: Equatable {
 
 /// Everything the popover and Settings window show. Main thread only. The views call the
 /// intent methods at the bottom, which forward to the controller (nil in snapshot mode).
+enum WarpGet: Equatable {
+    case idle
+    /// Percent done.
+    case downloading(Int)
+    /// Cloudflare's installer is open; Splitwire notices when warp-cli appears.
+    case opened
+}
+
 final class AppModel: ObservableObject {
     @Published var phase: Phase = .off
     /// What the user asked for; the switch shows this while a change is being applied.
@@ -113,6 +121,8 @@ final class AppModel: ObservableObject {
     @Published var warpLoaded = false
     @Published var warpBusy: String?
     @Published var warpMessage: String?
+    /// "Get Cloudflare WARP": downloading its installer, or the installer was opened.
+    @Published var warpGet: WarpGet = .idle
 
     @Published var flags = Defaults.flags
     @Published var sites = Defaults.sites
@@ -145,7 +155,7 @@ final class AppModel: ObservableObject {
     func checkNow() { controller?.check() }
     func setWarp(_ on: Bool) { on ? controller?.warpConnect() : controller?.warpDisconnect() }
     func toggleWarp() { setWarp(!warpWanted) }
-    func getWarp() { NSWorkspace.shared.open(URL(string: "https://one.one.one.one/")!) }
+    func getWarp() { controller?.getWarp() }
     func warpFind() { controller?.warpFind() }
     func saveFlags(_ text: String) { controller?.saveFlags(text) }
     func saveSites(_ text: String) { controller?.saveSites(text) }

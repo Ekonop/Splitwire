@@ -11,12 +11,12 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use splitwire_core::controller::{CheckPath, Command, Phase, State, WarpJob, WarpState};
+use splitwire_core::controller::{CheckPath, Command, GetWarp, Phase, State, WarpJob, WarpState};
 use splitwire_core::probe::{SiteResult, Verdict};
 use splitwire_core::settings::DEFAULT_FLAGS;
 
 pub const STATES: &[&str] = &[
-    "off", "starting", "on-mixed", "warp-on", "warp-connecting", "both-on", "warp-missing", "failed", "vpn-warpfail",
+    "off", "starting", "on-mixed", "warp-on", "warp-connecting", "both-on", "warp-missing", "warp-downloading", "warp-installing", "failed", "vpn-warpfail",
     "many-sites", "flags-error",
 ];
 
@@ -161,6 +161,12 @@ fn sample(name: &str) -> State {
             s.last_check = Some(now() - 40);
             s.warp = WarpState { installed: false, loaded: true, ..Default::default() };
         }
+        "warp-downloading" => {
+            s.warp = WarpState { installed: false, loaded: true, get: GetWarp::Downloading, get_mb: 23, ..Default::default() };
+        }
+        "warp-installing" => {
+            s.warp = WarpState { installed: false, loaded: true, get: GetWarp::Installing, ..Default::default() };
+        }
         "failed" => {
             s.phase = Phase::Failed("ciadpi exited (status 9): listen: Address already in use".into());
             s.want_on = true;
@@ -272,6 +278,15 @@ impl Demo {
                         });
                     }
                 }
+            }
+            Command::GetWarp => {
+                if self.state().warp.installed || self.state().warp.get != GetWarp::Idle { return; }
+                self.update(|s| { s.warp.get = GetWarp::Downloading; s.warp.get_mb = 0; s.warp.message = None; });
+                for (i, mb) in [9u64, 23, 41, 58].into_iter().enumerate() {
+                    self.later(400 * (i as u64 + 1), move |s| s.warp.get_mb = mb);
+                }
+                self.later(2000, |s| s.warp.get = GetWarp::Installing);
+                self.later(5000, |s| { s.warp.get = GetWarp::Idle; s.warp.installed = true; s.warp.status = Some("Disconnected".into()); });
             }
             Command::PanelVisible(_) => {}
         }

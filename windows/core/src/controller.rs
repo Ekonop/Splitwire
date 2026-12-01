@@ -57,6 +57,18 @@ pub enum CheckPath {
     Warp,
 }
 
+/// "Get Cloudflare WARP": where getting Cloudflare's installer is.
+#[derive(Clone, Copy, Debug, Serialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum GetWarp {
+    #[default]
+    Idle,
+    /// Downloading it (`WarpState::get_mb` so far) or checking it is Cloudflare's.
+    Downloading,
+    /// Cloudflare's installer is open; Splitwire waits for it to close.
+    Installing,
+}
+
 #[derive(Clone, Debug, Serialize, Default, PartialEq)]
 pub struct WarpState {
     pub installed: bool,
@@ -76,8 +88,12 @@ pub struct WarpState {
     pub job: Option<WarpJob>,
     /// The switch went off during a connect or search, which is stopping (WARP ends off).
     pub stopping: bool,
-    /// Shown under the WARP card after a failed search.
+    /// Shown under the WARP card after a failed search (or a failed download of WARP).
     pub message: Option<String>,
+    /// Getting WARP while it isn't installed.
+    pub get: GetWarp,
+    /// Megabytes of the installer downloaded so far.
+    pub get_mb: u64,
 }
 
 /// Everything the panel and Settings window show. Serialised to the UI as JSON (snake_case).
@@ -132,6 +148,8 @@ pub enum Command {
     /// Disconnect; while a connect or search runs, stops it (and WARP ends disconnected).
     WarpDisconnect,
     WarpFind,
+    /// "Get Cloudflare WARP": download Cloudflare's installer and run it (see `get_warp`).
+    GetWarp,
     SetLogin(bool),
     /// The panel opened/closed: WARP status is polled every 2 s while it is open.
     PanelVisible(bool),
@@ -583,6 +601,7 @@ impl Shared {
         let kick = self.update(|m| {
             m.state.warp.installed = installed;
             m.state.warp.loaded = !installed;
+            m.state.warp.message = None;
             if !installed {
                 m.state.warp.status = None;
                 m.state.warp.endpoint = None;
@@ -595,6 +614,102 @@ impl Shared {
             self.check();
         }
         self.refresh_warp(true);
+    }
+
+    /// "Get Cloudflare WARP": downloads Cloudflare's installer to Downloads, checks it is
+    /// Cloudflare's, runs it and waits for it to close, then looks for WARP again. If the
+    /// download fails (Cloudflare's sites may be blocked here), opens WARP's page instead. The
+    /// installer asks for admin permission and WARP asks the user to accept its terms in its
+    /// own app: Splitwire does neither for them.
+    fn get_warp(self: &Arc<Self>) {
+        if self.terminating() {
+            return;
+        }
+        let started = self.update(|m| {
+            if m.state.warp.installed || m.state.warp.get != GetWarp::Idle {
+                return false;
+            }
+            m.state.warp.get = GetWarp::Downloading;
+            m.state.warp.get_mb = 0;
+            m.state.warp.message = None;
+            true
+        });
+        if !started {
+            return;
+        }
+        let sh = self.clone();
+        let spawned = std::thread::Builder::new().name("splitwire-get-warp".into()).spawn(move || {
+            let outcome = catch_unwind(AssertUnwindSafe(|| sh.get_warp_job()))
+                .unwrap_or_else(|p| Err(GetWarpError::Download(format!("unexpected error: {}", panic_text(&*p)))));
+            if sh.terminating() {
+                return;
+            }
+            let message = match outcome {
+                Ok(true) => None,
+                Ok(false) => {
+                    crate::log!("WARP installer cancelled");
+                    None
+                }
+                Err(GetWarpError::Download(why)) => {
+                    crate::log!("WARP download failed: {why}");
+                    crate::open_path(warp::PAGE_URL);
+                    Some(format!("Couldn't download WARP ({why}). Its page is open in your browser instead. If that doesn't load either, this network blocks Cloudflare: download WARP once on your phone's hotspot."))
+                }
+                Err(GetWarpError::Install(why)) => {
+                    crate::log!("WARP installer: {why}");
+                    Some(format!("Cloudflare's installer didn't finish ({why}). Try again, or install WARP from one.one.one.one."))
+                }
+            };
+            sh.update(|m| {
+                m.state.warp.get = GetWarp::Idle;
+                if !m.state.warp.installed {
+                    m.state.warp.message = message;
+                }
+            });
+            sh.refresh_installed();
+        });
+        if spawned.is_err() {
+            self.update(|m| m.state.warp.get = GetWarp::Idle);
+        }
+    }
+
+    /// Ok(true): the installer finished; Ok(false): the user cancelled it.
+    fn get_warp_job(self: &Arc<Self>) -> Result<bool, GetWarpError> {
+        let path = warp::installer_path();
+        // An installer from an earlier try today (cancelled, say) is used again.
+        let recent = std::fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age < Duration::from_secs(24 * 3600));
+        if !(recent && warp::check_installer(&path).is_ok()) {
+            crate::log!("downloading Cloudflare WARP to {}", path.display());
+            let to = self.clone();
+            let mut progress = move |mb: u64| {
+                let changed = {
+                    let mut m = lock(&to.model);
+                    let changed = m.state.warp.get_mb != mb;
+                    m.state.warp.get_mb = mb;
+                    changed
+                };
+                if changed {
+                    to.notify();
+                }
+            };
+            let stop = || self.terminating();
+            warp::download_installer(&path, &mut progress, &stop).map_err(GetWarpError::Download)?;
+            if let Err(why) = warp::check_installer(&path) {
+                let _ = std::fs::remove_file(&path);
+                return Err(GetWarpError::Download(why));
+            }
+        }
+        // Installed another way meanwhile: msiexec would only offer to repair or remove it.
+        if warp::installed() {
+            return Ok(true);
+        }
+        self.update(|m| m.state.warp.get = GetWarp::Installing);
+        crate::log!("starting the WARP installer {}", path.display());
+        warp::run_installer(&path).map_err(GetWarpError::Install)
     }
 
     /// Runs a WARP action on its own thread with progress in `warp.busy`; one at a time.
@@ -654,7 +769,8 @@ impl Shared {
                 m.state.warp.stopping = false;
                 m.state.warp.status = status;
                 m.state.warp.loaded = true;
-                let refusal = warp::take_refusal();
+                let not_wireguard = warp::take_not_wireguard();
+                let refusal = warp::take_refusal().or(not_wireguard);
                 if !ok && !stopped && !late_stop {
                     m.state.warp.message = Some(refusal.unwrap_or_else(|| failed.to_string()));
                 }
@@ -735,6 +851,13 @@ impl Shared {
     }
 }
 
+enum GetWarpError {
+    /// Downloading (or checking) the installer failed.
+    Download(String),
+    /// The installer ran but didn't finish.
+    Install(String),
+}
+
 /// A WARP action: (progress text, stop asked) -> success.
 type WarpJobFn = fn(&mut dyn FnMut(String), &dyn Fn() -> bool) -> bool;
 
@@ -753,7 +876,8 @@ fn warp_connect_job(progress: &mut dyn FnMut(String), stop: &dyn Fn() -> bool) -
     if stop() {
         return false;
     }
-    crate::log!("WARP did not connect {}; searching", if saved.is_some() { "with the saved endpoint" } else { "on its own addresses" });
+    crate::log!("WARP did not connect {}; searching (last status: {})",
+        if saved.is_some() { "with the saved endpoint" } else { "on its own addresses" }, warp::status_detail());
     warp_search(progress, stop)
 }
 
@@ -1339,6 +1463,7 @@ impl Controller {
             Command::WarpConnect => sh.run_warp(WarpJob::Connect, "Connecting…", WARP_SEARCH_FAILED, warp_connect_job),
             Command::WarpDisconnect => sh.warp_off(),
             Command::WarpFind => sh.run_warp(WarpJob::Find, "Finding an endpoint…", WARP_SEARCH_FAILED, warp_find_job),
+            Command::GetWarp => sh.get_warp(),
             Command::SetLogin(on) => sh.set_login(on),
             Command::PanelVisible(visible) => {
                 sh.panel_visible.store(visible, Ordering::SeqCst);

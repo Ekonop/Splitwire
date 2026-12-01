@@ -18,6 +18,10 @@ enum Snapshot {
                 m.results = mixed.map { r($0.host, .pass, "HTTP 200") }; m.lastCheck = Date() }),
             ("warp-connecting", { m in m.phase = .off; m.warpLoaded = true; m.warpStatus = "Disconnected"; m.warpBusy = "Trying 188.114.98.1:500 (2 of 16)…" }),
             ("no-warp", { m in m.phase = .on; m.activePort = 1080; m.results = mixed; m.lastCheck = Date(); m.warpInstalled = false }),
+            ("get-warp-downloading", { m in m.phase = .off; m.warpInstalled = false; m.warpGet = .downloading(42) }),
+            ("get-warp-opened", { m in m.phase = .off; m.warpInstalled = false; m.warpGet = .opened }),
+            ("get-warp-failed", { m in m.phase = .off; m.warpInstalled = false
+                m.warpMessage = "Couldn't download WARP (the request timed out). Its page is open in your browser instead. If that doesn't load either, this network blocks Cloudflare: download WARP once on your phone's hotspot." }),
             ("off", { m in m.phase = .off; m.warpLoaded = true; m.warpStatus = "Disconnected"; m.warpEndpoint = "188.114.97.1:854" }),
             ("starting", { m in m.phase = .starting; m.wantOn = true; m.pending = 1; m.warpLoaded = true; m.warpStatus = "Disconnected" }),
             ("on-mixed", { m in m.phase = .on; m.activePort = 1080; m.results = mixed; m.lastCheck = Date().addingTimeInterval(-40)

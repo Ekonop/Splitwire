@@ -29,10 +29,15 @@ Start
 1. Extract the whole zip to a folder (for example Documents\Splitwire). Keep ciadpi.exe
    next to Splitwire.exe. Don't run it from inside the zip.
 2. Run Splitwire.exe. It lives in the notification area (tray), next to the clock.
-3. Turn on WARP ("Get Cloudflare WARP" opens its download page if it isn't installed), or the
-   bypass, or both.
+3. Turn on WARP, or the bypass, or both. If WARP isn't installed, "Get Cloudflare WARP"
+   downloads Cloudflare's installer to your Downloads folder, checks it is signed by Cloudflare
+   and starts it. Windows asks for admin permission for it (WARP runs as a service). Then open
+   WARP once and accept its terms. If the download is blocked, the button opens
+   https://one.one.one.one/ instead; if that doesn't load either, download WARP once on your
+   phone's hotspot.
 
-No installer and no admin rights: it changes only your own (per-user) proxy settings.
+No installer and no admin rights: it changes only your own (per-user) proxy settings. (Only
+WARP's own installer asks for admin rights.)
 Needs Windows 10 (1803 or later) or 11, x64, with the WebView2 runtime (built into
 Windows 11 and current Windows 10).
 

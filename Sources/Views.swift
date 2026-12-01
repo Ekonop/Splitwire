@@ -97,7 +97,13 @@ extension AppModel {
     }
 
     var warpSubline: String {
-        if !warpInstalled { return "Get Cloudflare's free WARP app to use it here. The bypass works without it." }
+        if !warpInstalled {
+            switch warpGet {
+            case .idle: return "Get Cloudflare's free WARP app to use it here. The bypass works without it."
+            case .downloading: return "Downloading Cloudflare's installer. It opens when it's done."
+            case .opened: return "Finish Cloudflare's installer (it asks for your password), then accept WARP's terms in its app. Splitwire picks it up from there."
+            }
+        }
         if let busy = warpBusy { return busy == Controller.disconnecting ? "Disconnecting from Cloudflare." : busy }
         let ep = warpEndpoint.map { "via \($0)" }
         switch warpStatus {
@@ -396,7 +402,15 @@ struct PopoverView: View {
                         .contentTransition(.opacity)
                 }
                 if !m.warpInstalled {
-                    Button("Get Cloudflare WARP") { m.getWarp() }.buttonStyle(Pill())
+                    Group {
+                        switch m.warpGet {
+                        case .idle: Button("Get Cloudflare WARP") { m.getWarp() }
+                        case .downloading(let percent): Button("Downloading… \(percent)%") {}.disabled(true)
+                        case .opened: Button("Open the Installer Again") { m.getWarp() }
+                        }
+                    }
+                    .buttonStyle(Pill())
+                    .help("Downloads Cloudflare's WARP installer (about 180 MB) and opens it")
                 } else if m.warpBusy == nil {
                     Button { m.warpFind() } label: {
                         Label("Find a working endpoint", systemImage: "magnifyingglass")
