@@ -255,6 +255,8 @@ enum Warp {
         Log.write("WARP: WireGuard doesn't get through here; back to Cloudflare's default protocol")
         cmd(["disconnect"])
         restoreProtocol(before)
+        // A fixed endpoint only answers WireGuard: on MASQUE it would never connect anywhere.
+        cmd(["tunnel", "endpoint", "reset"])
         cmd(["tunnel", "rotate-keys"])
         Log.write("WARP's key after going back: \(keyKind().map { "\($0)" } ?? "unknown")")
     }

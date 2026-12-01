@@ -511,6 +511,8 @@ pub fn undo_setup_rekey(before: &str) {
     crate::log!("WARP: WireGuard doesn't get through here; back to Cloudflare's default protocol");
     cmd(&["disconnect"]);
     restore_protocol(before);
+    // A fixed endpoint only answers WireGuard: on MASQUE it would never connect anywhere.
+    log_failure("tunnel endpoint reset", cmd(&["tunnel", "endpoint", "reset"]));
     log_failure("tunnel rotate-keys", cmd(&["tunnel", "rotate-keys"]));
     crate::log!("WARP's key after going back: {:?}", key_kind());
 }
