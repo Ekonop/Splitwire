@@ -211,18 +211,17 @@ fn service_log_mark() -> Option<u64> {
 }
 
 /// Which tunnel protocols WARP dialed in these service log lines: (MASQUE, WireGuard).
-/// Every attempt logs one of these spans: `happy_eyeballs_with_retry{protocol="masque" …}` and
-/// `connect_with_fallback{primary="masque" …}` (2025.9 on Windows), `happy_eyeballs_with_retry`,
-/// `connect_single_protocol` and `tunnel_loop{protocol="wireguard"}` (2026.9 on macOS).
+/// Every attempt logs spans carrying the protocol as their first field, under names that change
+/// between versions: `connect_with_fallback{primary="masque" …}` and
+/// `happy_eyeballs_with_retry{protocol="masque" …}` (2025.9 on Windows),
+/// `connect_with_protocol_racing{primary="masque" …}` and
+/// `happy_eyeballs_barebones_with_retry{protocol="masque" …}` (a later Windows one),
+/// `connect_single_protocol`, `start_tunnel_processing`, `tunnel_loop{protocol="wireguard"}`
+/// (2026.9 on macOS). So the field is matched, not the span name.
 fn dialed_protocols(log: &str) -> (bool, bool) {
-    const SPANS: [&str; 4] = [
-        "happy_eyeballs_with_retry{protocol=\"",
-        "connect_single_protocol{protocol=\"",
-        "tunnel_loop{protocol=\"",
-        "connect_with_fallback{primary=\"",
-    ];
+    const FIELDS: [&str; 2] = ["{protocol=\"", "{primary=\""];
     let (mut masque, mut wireguard) = (false, false);
-    for span in SPANS {
+    for span in FIELDS {
         for (at, _) in log.match_indices(span) {
             let rest = &log[at + span.len()..];
             let value = rest.split('"').next().unwrap_or("");
@@ -264,18 +263,122 @@ fn version() -> Option<String> {
     out.split_whitespace().find(|w| w.chars().next().is_some_and(|c| c.is_ascii_digit())).map(str::to_string)
 }
 
-/// Set when the search stopped because WARP dialed MASQUE although set to WireGuard; taken by
-/// the controller to show instead of its generic message.
+/// Set when WARP can't use WireGuard (no WireGuard key, or it dialed MASQUE although set to
+/// WireGuard); taken by the controller to show instead of its generic message.
 static NOT_WIREGUARD: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 fn not_wireguard_message(version: Option<&str>) -> String {
     let which = version.map(|v| format!(" ({v})")).unwrap_or_default();
-    format!("Cloudflare WARP{which} is set to WireGuard but keeps trying MASQUE, which doesn't get through here. Updating WARP usually fixes this: get the current version from one.one.one.one (on your phone's hotspot if Cloudflare's sites don't load here), install it over this one, then try again.")
+    // Reached only when the key doesn't read as a MASQUE one (`ensure_wireguard_key` handles
+    // that cause) and WARP still dials MASQUE: the cause is unknown, so no remedy is offered.
+    format!("Cloudflare WARP{which} is set to WireGuard but keeps trying MASQUE, which doesn't get through here, so other endpoints won't help. The log has the details.")
 }
 
-/// The message for a search that stopped because WARP dialed MASQUE (and clears it).
+/// The message for a WARP that can't use WireGuard: no WireGuard key, or it dialed MASQUE
+/// anyway (and clears it).
 pub fn take_not_wireguard() -> Option<String> {
     NOT_WIREGUARD.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+// -- The registration's key ----------------------------------------------------------------
+//
+// A WARP registration made while MASQUE was the default (new installs since late 2025) holds an
+// ECDSA P-256 key, which only MASQUE uses. Set to WireGuard, such a WARP still dials MASQUE, and
+// on a network that only lets WireGuard through it never connects (seen 2026-12-01 on Windows,
+// WARP 2026.9.3927). `warp-cli tunnel rotate-keys` with the protocol on WireGuard gets it a
+// WireGuard (Curve25519) key, but that needs Cloudflare's API, which such networks often block.
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum KeyKind {
+    /// 32-byte Curve25519 key, printed as 64 hex digits.
+    WireGuard,
+    /// DER-encoded ECDSA P-256 public key ("3059301306072a8648ce3d0201…").
+    Masque,
+}
+
+/// The kind of the "Public key:" in `warp-cli registration show`; None when missing or unfamiliar.
+fn parse_key_kind(out: &str) -> Option<KeyKind> {
+    const LABEL: &str = "public key:";
+    let line = out.lines().find(|l| l.to_ascii_lowercase().contains(LABEL))?;
+    let at = line.to_ascii_lowercase().find(LABEL)? + LABEL.len(); // same byte offsets: ASCII lowercasing
+    let key = line[at..].trim();
+    if !key.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    // Only an exact P-256 key counts as MASQUE: that verdict disconnects and re-keys WARP, so
+    // an unfamiliar format must not trigger it.
+    const P256_SPKI: &str = "3059301306072a8648ce3d020106082a8648ce3d030107034200";
+    if key.len() == 64 {
+        Some(KeyKind::WireGuard)
+    } else if key.len() == 182 && key.to_ascii_lowercase().starts_with(P256_SPKI) {
+        Some(KeyKind::Masque)
+    } else {
+        None
+    }
+}
+
+fn key_kind() -> Option<KeyKind> {
+    let (code, out) = cmd(&["registration", "show"]);
+    if code != 0 {
+        return None;
+    }
+    parse_key_kind(&out)
+}
+
+/// True if `warp-cli settings` says the tunnel protocol is WireGuard.
+pub fn protocol_is_wireguard() -> bool {
+    parse_protocol(&cmd(&["settings"]).1).is_some_and(|p| p.eq_ignore_ascii_case("WireGuard"))
+}
+
+fn no_key_message(why: &str) -> String {
+    format!("WARP's key only works with MASQUE, and WARP couldn't get a WireGuard key ({why}). Join another network once (your phone's hotspot) and turn WARP off and on in Splitwire there: it gets the key, and WARP can then use WireGuard here.")
+}
+
+/// Makes sure WARP has a WireGuard key, re-keying (protocol set to WireGuard first) if it has a
+/// MASQUE one. Ok(false): nothing done (no MASQUE key, the key can't be read, or WARP refused
+/// WireGuard, as on a managed profile: then the search's own checks apply); Ok(true): re-keyed.
+/// Err: the key is still a MASQUE one; the message for the user is also kept for
+/// `take_not_wireguard`. Leaves WARP disconnected when it re-keys. Only ever called when WARP
+/// is (about to be) set to WireGuard, where a MASQUE key is the broken state: someone who chose
+/// WireGuard themselves with such a key gets re-keyed too, which is what they need.
+pub fn ensure_wireguard_key(progress: &mut dyn FnMut(String)) -> Result<bool, String> {
+    if key_kind() != Some(KeyKind::Masque) {
+        return Ok(false);
+    }
+    crate::log!("WARP's key is for MASQUE; getting a WireGuard key");
+    progress("Getting WARP a WireGuard key…".to_string());
+    cmd(&["disconnect"]);
+    log_failure("tunnel protocol set WireGuard", cmd(&["tunnel", "protocol", "set", "WireGuard"]));
+    if !protocol_is_wireguard() {
+        crate::log!("WARP did not switch to WireGuard; not re-keying");
+        return Ok(false);
+    }
+    // Its exit code isn't trusted: the key itself says whether it worked (read a few times, in
+    // case the new key takes a moment to show).
+    let (code, out) = cmd(&["tunnel", "rotate-keys"]);
+    let mut kind = key_kind();
+    for _ in 0..4 {
+        if kind != Some(KeyKind::Masque) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        kind = key_kind();
+    }
+    if kind != Some(KeyKind::Masque) {
+        crate::log!("WARP re-keyed; its key now reads {kind:?}");
+        return Ok(true);
+    }
+    let mut why = one_line(&out).trim_start_matches("Error:").trim().trim_end_matches('.').to_string();
+    if code == 0 || why.is_empty() {
+        why = if code == 0 { "WARP kept its MASQUE key".to_string() } else { format!("warp-cli exit code {code}") };
+    }
+    if why.chars().count() > 120 {
+        why = why.chars().take(117).collect::<String>() + "…";
+    }
+    crate::log!("WARP could not get a WireGuard key: {} (exit {code})", one_line(&out));
+    let message = no_key_message(&why);
+    *NOT_WIREGUARD.lock().unwrap_or_else(|e| e.into_inner()) = Some(message.clone());
+    Err(message)
 }
 
 /// Logs a warp-cli command that failed, with what it said (it is otherwise ignored).
@@ -578,6 +681,9 @@ mod tests {
             2026-12-01T10:39:20.966Z DEBUG main_loop:connect_with_fallback{primary=\"masque\" fallback=\"H2\"}:happy_eyeballs_with_retry{protocol=\"masque\" pq=true}: warp_edge::happy_eyeballs: Attempting Happy Eyeballs to 188.114.97.1:854 / [::]:0\n\
             2026-12-01T10:39:21.972Z DEBUG slog: connection timedout\n";
         assert_eq!(dialed_protocols(old), (true, false));
+        // A later Windows WARP, other span names.
+        let racing = "2026-12-01T10:53:43.749Z ERROR connect_with_protocol_racing{primary=\"masque\" secondary=\"H2\"}:happy_eyeballs_barebones_with_retry{protocol=\"masque\" pq=false}: warp_edge::happy_eyeballs: Happy eyeballs error AllChecksTimedOut\n";
+        assert_eq!(dialed_protocols(racing), (true, false));
         // WARP 2026.9 on macOS, over WireGuard.
         let new = "2026-12-01T10:21:12.700Z DEBUG main_loop:connect_single_protocol{protocol=\"wireguard\"}:happy_eyeballs_with_retry{protocol=\"wireguard\" pq=true}: warp_edge::happy_eyeballs: Attempting\n\
             2026-12-01T10:21:27.087Z DEBUG tunnel_loop{protocol=\"wireguard\"}: warp_edge::connection_provider: Aborted connection driver task\n";
@@ -592,6 +698,35 @@ mod tests {
     fn not_wireguard_message_names_the_version() {
         assert!(not_wireguard_message(Some("2025.9.558.0")).starts_with("Cloudflare WARP (2025.9.558.0) is set to WireGuard"));
         assert!(not_wireguard_message(None).starts_with("Cloudflare WARP is set to WireGuard"));
+    }
+
+    #[test]
+    fn tells_wireguard_keys_from_masque_keys() {
+        // Made-up keys in the shapes `warp-cli registration show` prints.
+        let wireguard = "0123456789abcdef".repeat(4);
+        // DER header of an ECDSA P-256 public key, then a 65-byte point.
+        let masque = format!("3059301306072a8648ce3d020106082a8648ce3d03010703420004{}", "ab".repeat(64));
+        let show = |key: &str| format!("Account type: Free\r\nID: x\r\nPublic key: {key}\r\nAccount ID: y\r\n");
+        assert_eq!(parse_key_kind(&show(&wireguard)), Some(KeyKind::WireGuard));
+        assert_eq!(parse_key_kind(&show(&wireguard.to_uppercase())), Some(KeyKind::WireGuard));
+        assert_eq!(parse_key_kind(&show(&masque)), Some(KeyKind::Masque));
+        assert_eq!(parse_key_kind(&format!("public KEY:   {masque}\n")), Some(KeyKind::Masque));
+        // Unfamiliar shapes: left alone.
+        assert_eq!(parse_key_kind(&show("n0tHex+base64/key=")), None);
+        assert_eq!(parse_key_kind(&show(&"ab".repeat(40))), None);
+        // Starts like one but isn't a P-256 key: never re-keyed for.
+        assert_eq!(parse_key_kind(&show(&masque[..120])), None);
+        assert_eq!(parse_key_kind(&show(&format!("{masque}00"))), None);
+        assert_eq!(parse_key_kind(&show(&format!("3076{}", &masque[4..]))), None);
+        assert_eq!(parse_key_kind(&show("")), None);
+        assert_eq!(parse_key_kind("Error: Failed to communicate with the WARP API\n"), None);
+    }
+
+    #[test]
+    fn no_key_message_says_what_to_do() {
+        let m = no_key_message("Failed to communicate with the WARP API");
+        assert!(m.contains("(Failed to communicate with the WARP API)"));
+        assert!(m.contains("hotspot"));
     }
 
     #[test]

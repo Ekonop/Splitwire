@@ -70,6 +70,90 @@ enum Warp {
         return nil
     }
 
+    // MARK: The registration's key
+    //
+    // A WARP registration made while MASQUE was the default (new installs since late 2025) holds
+    // an ECDSA P-256 key, which only MASQUE uses. Set to WireGuard, such a WARP still dials MASQUE,
+    // and on a network that only lets WireGuard through it never connects (seen 2026-12-01 on
+    // Windows, WARP 2026.9.3927). `warp-cli tunnel rotate-keys` with the protocol on WireGuard gets
+    // it a WireGuard (Curve25519) key, but that needs Cloudflare's API, which such networks often block.
+
+    enum KeyKind: Equatable {
+        /// 32-byte Curve25519 key, printed as 64 hex digits.
+        case wireGuard
+        /// DER-encoded ECDSA P-256 public key ("3059301306072a8648ce3d0201…").
+        case masque
+    }
+
+    /// The kind of the "Public key:" in `warp-cli registration show`; nil when missing or unfamiliar.
+    static func keyKind(in out: String) -> KeyKind? {
+        guard let line = out.components(separatedBy: .newlines).first(where: { $0.lowercased().contains("public key:") }),
+              let range = line.range(of: "public key:", options: .caseInsensitive) else { return nil }
+        let key = line[range.upperBound...].trimmingCharacters(in: .whitespaces)
+        guard !key.isEmpty, key.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
+        if key.count == 64 { return .wireGuard }
+        // Only an exact P-256 key counts as MASQUE: that verdict disconnects and re-keys WARP, so
+        // an unfamiliar format must not trigger it.
+        if key.count == 182, key.lowercased().hasPrefix("3059301306072a8648ce3d020106082a8648ce3d030107034200") { return .masque }
+        return nil
+    }
+
+    static func keyKind() -> KeyKind? {
+        let r = cmd(["registration", "show"])
+        return r.status == 0 ? keyKind(in: r.out) : nil
+    }
+
+    /// True if `warp-cli settings` says the tunnel protocol is WireGuard.
+    static var protocolIsWireGuard: Bool {
+        for line in cmd(["settings"]).out.components(separatedBy: .newlines) where line.contains("WARP tunnel protocol:") {
+            return line.components(separatedBy: "WARP tunnel protocol:").last?
+                .trimmingCharacters(in: .whitespaces).caseInsensitiveCompare("WireGuard") == .orderedSame
+        }
+        return false
+    }
+
+    static func noKeyMessage(_ why: String) -> String {
+        "WARP's key only works with MASQUE, and WARP couldn't get a WireGuard key (\(why)). Join another network once (your phone's hotspot) and turn WARP off and on in Splitwire there: it gets the key, and WARP can then use WireGuard here."
+    }
+
+    /// Makes sure WARP has a WireGuard key, re-keying (protocol set to WireGuard first) if it has
+    /// a MASQUE one. nil when there was nothing to do (no MASQUE key, the key can't be read, or
+    /// WARP refused WireGuard, as on a managed profile) or it re-keyed; else the message for the
+    /// user. Leaves WARP disconnected when it re-keys. Only ever called when WARP is (about to be)
+    /// set to WireGuard, where a MASQUE key is the broken state.
+    static func ensureWireGuardKey(progress: (String) -> Void) -> String? {
+        guard keyKind() == .masque else { return nil }
+        Log.write("WARP's key is for MASQUE; getting a WireGuard key")
+        progress("Getting WARP a WireGuard key…")
+        cmd(["disconnect"])
+        let set = cmd(["tunnel", "protocol", "set", "WireGuard"])
+        if set.status != 0 { Log.write("warp-cli tunnel protocol set WireGuard failed: \(set.out.trimmingCharacters(in: .whitespacesAndNewlines))") }
+        guard protocolIsWireGuard else {
+            Log.write("WARP did not switch to WireGuard; not re-keying")
+            return nil
+        }
+        // Its exit status isn't trusted: the key itself says whether it worked (read a few
+        // times, in case the new key takes a moment to show).
+        let r = cmd(["tunnel", "rotate-keys"])
+        var kind = keyKind()
+        for _ in 0..<4 where kind == .masque {
+            usleep(500_000)
+            kind = keyKind()
+        }
+        if kind != .masque {
+            Log.write("WARP re-keyed; its key now reads \(kind.map { "\($0)" } ?? "unknown")")
+            return nil
+        }
+        var why = r.out.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        if why.hasPrefix("Error:") { why = String(why.dropFirst(6)) }
+        why = why.trimmingCharacters(in: .whitespaces)
+        while why.hasSuffix(".") { why.removeLast() }
+        if r.status == 0 || why.isEmpty { why = r.status == 0 ? "WARP kept its MASQUE key" : "warp-cli exit status \(r.status)" }
+        if why.count > 120 { why = why.prefix(117) + "…" }
+        Log.write("WARP could not get a WireGuard key: \(r.out.trimmingCharacters(in: .whitespacesAndNewlines)) (exit \(r.status))")
+        return noKeyMessage(why)
+    }
+
     enum Failure: Error {
         /// No candidate connected.
         case noEndpoint

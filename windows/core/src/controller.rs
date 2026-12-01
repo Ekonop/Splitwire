@@ -865,6 +865,18 @@ type WarpJobFn = fn(&mut dyn FnMut(String), &dyn Fn() -> bool) -> bool;
 /// WARP's own addresses); if that doesn't connect within 14 s, search for a working endpoint.
 /// Trying WARP's own addresses first means an open network never gets the override.
 fn warp_connect_job(progress: &mut dyn FnMut(String), stop: &dyn Fn() -> bool) -> bool {
+    // Set to WireGuard (by an earlier search) with a MASQUE key, WARP dials MASQUE and can't get
+    // through where the search found WireGuard was needed. Re-key now: on a network that reaches
+    // Cloudflare (a hotspot) this succeeds, even though there the plain connect below would work
+    // over MASQUE and no search would run. A WARP still on MASQUE is left as it is.
+    let mut no_key = false;
+    if warp::protocol_is_wireguard() {
+        no_key = warp::ensure_wireguard_key(progress).is_err();
+        if stop() {
+            return false;
+        }
+        progress("Connecting…".to_string());
+    }
     let saved = warp::endpoint_override();
     if !warp::connect() {
         return false; // WARP refused; run_warp shows its words
@@ -874,6 +886,12 @@ fn warp_connect_job(progress: &mut dyn FnMut(String), stop: &dyn Fn() -> bool) -
         return true;
     }
     if stop() {
+        return false;
+    }
+    if no_key {
+        // Without a WireGuard key every endpoint fails the same way; run_warp shows why.
+        crate::log!("WARP did not connect and has no WireGuard key; not searching");
+        warp::disconnect_and_wait(5); // not left dialing MASQUE at addresses that don't answer
         return false;
     }
     crate::log!("WARP did not connect {}; searching (last status: {})",
@@ -891,6 +909,10 @@ fn warp_disconnect_job(_progress: &mut dyn FnMut(String), _stop: &dyn Fn() -> bo
 }
 
 fn warp_search(progress: &mut dyn FnMut(String), stop: &dyn Fn() -> bool) -> bool {
+    // The search uses WireGuard: without a WireGuard key no endpoint can work.
+    if warp::ensure_wireguard_key(progress).is_err() || stop() {
+        return false;
+    }
     let n = warp::candidates().len().min(16);
     warp::find_endpoint(n, &mut |i, ep| progress(format!("Trying {ep} ({i} of {n})…")), stop).is_some()
 }

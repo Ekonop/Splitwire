@@ -539,9 +539,25 @@ final class Controller {
     /// addresses first means an open network never gets the override.
     func warpConnect() {
         runWarp("Connecting…") { progress in
+            // Set to WireGuard (by an earlier search) with a MASQUE key, WARP dials MASQUE and
+            // can't get through where the search found WireGuard was needed. Re-key now: on a
+            // network that reaches Cloudflare (a hotspot) this succeeds, even though there the
+            // plain connect below would work over MASQUE and no search would run. A WARP still on
+            // MASQUE is left as it is.
+            var noKey: String?
+            if Warp.protocolIsWireGuard {
+                noKey = Warp.ensureWireGuardKey(progress: progress)
+                progress("Connecting…")
+            }
             let how = Warp.endpointOverride() == nil ? "on its own addresses" : "with the saved endpoint"
             if let error = Warp.connect() { return error }
             if Warp.waitConnected(14) { Log.write("WARP connected \(how)"); return nil }
+            if let noKey {
+                // Without a WireGuard key every endpoint fails the same way.
+                Log.write("WARP did not connect and has no WireGuard key; not searching")
+                Warp.disconnect() // not left dialing MASQUE at addresses that don't answer
+                return noKey
+            }
             Log.write("WARP did not connect \(how); searching")
             return self.search(progress)
         }
@@ -557,6 +573,8 @@ final class Controller {
 
     /// nil when an endpoint got through, else what to tell the user.
     private func search(_ progress: @escaping (String) -> Void) -> String? {
+        // The search uses WireGuard: without a WireGuard key no endpoint can work.
+        if let noKey = Warp.ensureWireGuardKey(progress: progress) { return noKey }
         let n = min(16, Warp.candidates.count)
         switch Warp.findEndpoint(maxTries: n, progress: { i, ep in progress("Trying \(ep) (\(i) of \(n))…") }) {
         case .success: return nil
