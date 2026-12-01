@@ -28,10 +28,19 @@ interface WarpEngine {
     /** Seconds since the last handshake, null if none / down. */
     fun handshakeAgeSec(): Long?
     /**
-     * Tries [Defaults.WARP_ENDPOINTS] (first [maxTries]) until one handshakes; leaves it up and
-     * saved. [progress] (i, endpoint) before each try. Returns the endpoint or null.
+     * Finds an endpoint that works here: pings [Defaults.PROBE_ENDPOINTS] ([probeEndpoints]),
+     * connects through the fastest that answered, and if none did, tries
+     * [Defaults.WARP_ENDPOINTS] (first [maxTries]) one by one. Leaves the winner up and saved.
+     * [progress] gets a line of text for the UI. Returns the endpoint or null.
      */
-    fun findEndpoint(excludedApps: Set<String>, maxTries: Int = 16, progress: (Int, String) -> Unit): String?
+    fun findEndpoint(excludedApps: Set<String>, maxTries: Int = 16, progress: (String) -> Unit): String?
+    /**
+     * Pings [endpoints] with WireGuard handshakes and times the answers ([io.github.arpanz.splitwire.warp.EndpointProbe]).
+     * Takes the tunnel down first (the caller brings it back); null if not registered or stopped.
+     */
+    fun probeEndpoints(endpoints: List<String>): List<ProbeResult>?
+    /** The network WARP's packets to [endpoint] leave on now (Wi-Fi, mobile data, none). */
+    fun networkPath(endpoint: String): NetPathInfo? = null
     /**
      * Called (on any thread) when a tunnel that [up]/[findEndpoint] reported as up goes down
      * without [down]: the user revoked the VPN or another VPN app took over. Null to clear.

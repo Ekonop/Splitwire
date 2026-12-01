@@ -36,7 +36,50 @@ data class WarpState(
     val message: String? = null,
     /** Last handshake age in seconds while WARP is on, null if none yet. */
     val handshakeAgeSec: Long? = null,
+    /** The last "Test endpoints" result; null before the first test. */
+    val test: EndpointTest? = null,
+    /** While on: the network WARP's packets leave on (null if not known yet). */
+    val via: Via? = null,
+    /** While on: why WARP's packets can't get out right now (no route on this network), else null. */
+    val pathError: String? = null,
 )
+
+enum class Via { WIFI, MOBILE, ETHERNET, OTHER }
+
+/** One row of the endpoint list: [rttMs] null = didn't answer. */
+data class EndpointPing(val endpoint: String, val rttMs: Int?)
+
+data class EndpointTest(
+    /** Fastest first, one per address, at most [EndpointTest.ROWS]; the endpoint in use is always listed. */
+    val rows: List<EndpointPing>,
+    val answered: Int,
+    val tried: Int,
+    /** System.currentTimeMillis() of the test. */
+    val at: Long,
+) {
+    companion object {
+        const val ROWS = 6
+
+        /**
+         * The rows to show for ping [results] (endpoint to round trip in ms, null = silent):
+         * the fastest port of each address (addresses can route to different data centres;
+         * ports of one address only tell open from blocked), fastest first, and [current]
+         * always among them, as the last row if it didn't make the cut.
+         */
+        fun rows(results: List<Pair<String, Int?>>, current: String?, max: Int = ROWS): List<EndpointPing> {
+            val byAddress = results.filter { it.second != null }
+                .sortedBy { it.second }
+                .distinctBy { it.first.substringBeforeLast(':') }
+                .map { EndpointPing(it.first, it.second) }
+            val rows = byAddress.take(max).toMutableList()
+            if (current != null && rows.none { it.endpoint == current }) {
+                val mine = EndpointPing(current, results.firstOrNull { it.first == current }?.second)
+                if (rows.size >= max) rows[rows.lastIndex] = mine else rows += mine
+            }
+            return rows
+        }
+    }
+}
 
 data class UiState(
     val phase: Phase = Phase.Off,
@@ -61,5 +104,19 @@ object Defaults {
         val ports = listOf(854, 500, 2408, 1701, 4500, 880, 894, 908, 939, 987, 1018, 1074, 2371, 3138, 4177, 5279, 7103, 8742)
         for (p in ports) for (ip in ips) { val e = "$ip:$p"; if (e !in list) list += e }
         list
+    }
+
+    /**
+     * What "Test endpoints" pings: every WARP address range Cloudflare serves (they can route to
+     * different data centres, so their round trips differ), on the ports most often open.
+     * Port by port, so pings sent one after another go to different addresses.
+     */
+    val PROBE_ENDPOINTS: List<String> = run {
+        val ips = listOf(
+            "188.114.97.1", "188.114.98.1", "188.114.96.1", "188.114.99.1",
+            "162.159.192.1", "162.159.193.1", "162.159.195.1", "162.159.204.1",
+        )
+        val ports = listOf(854, 500, 2408, 1701)
+        ports.flatMap { port -> ips.map { "$it:$port" } }
     }
 }

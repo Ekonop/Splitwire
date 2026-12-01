@@ -1,11 +1,14 @@
 package io.github.arpanz.splitwire.warp
 
 import android.net.VpnService
+import android.os.Process
+import android.os.SystemClock
 import android.util.Log
 import java.io.Closeable
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.StandardSocketOptions
 import java.nio.ByteBuffer
 import java.nio.channels.ClosedChannelException
 import java.nio.channels.DatagramChannel
@@ -25,8 +28,8 @@ class WarpRelay(
     private val reserved: ByteArray,
     private val target: InetSocketAddress,
 ) : Closeable {
-    private val local = DatagramChannel.open().bind(InetSocketAddress(LOOPBACK, 0))
-    private val remote = DatagramChannel.open().bind(null)
+    private val local = DatagramChannel.open().bind(InetSocketAddress(LOOPBACK, 0)).withBuffers()
+    private val remote = DatagramChannel.open().bind(null).withBuffers()
     @Volatile private var wgPort = 0
     private lateinit var wg: InetSocketAddress
 
@@ -45,15 +48,22 @@ class WarpRelay(
     fun start(wgPort: Int): Boolean {
         this.wgPort = wgPort
         wg = InetSocketAddress(LOOPBACK, wgPort)
-        if (!Protector().protect(remote.socket())) {
+        if (!protect(remote.socket())) {
             Log.e(TAG, "relay: could not protect the outbound socket")
             return false
         }
         thread("warp-relay-up") { up() }
         thread("warp-relay-down") { down() }
-        Log.i(TAG, "relay: 127.0.0.1:$port <-> $target (WireGuard on $wgPort)")
+        val buffers = runCatching { "rcvbuf ${remote.getOption(StandardSocketOptions.SO_RCVBUF)}" }.getOrDefault("rcvbuf ?")
+        Log.i(TAG, "relay: 127.0.0.1:$port <-> $target (WireGuard on $wgPort, $buffers)")
         return true
     }
+
+    /** The last error sending to Cloudflare (e.g. "Network is unreachable"), and when; null if none yet. */
+    @Volatile var lastSendError: Pair<Long, String>? = null
+        private set
+    private var errorsSinceLog = 0
+    private var lastErrorLog = 0L
 
     override fun close() {
         try { local.close() } catch (_: Exception) { }
@@ -88,7 +98,11 @@ class WarpRelay(
         }
     }
 
-    /** Runs [body] until the channels close; other errors (a send while offline) are skipped. */
+    /**
+     * Runs [body] until the channels close; other errors (a send while offline, or with no
+     * route to Cloudflare on the current network) drop that packet. They are logged at most
+     * every 5 s with a count, so a stall shows up in logcat with its cause.
+     */
     private inline fun loop(body: () -> Unit) {
         while (true) {
             try {
@@ -97,14 +111,33 @@ class WarpRelay(
                 return // includes AsynchronousCloseException: close() was called
             } catch (e: Exception) {
                 if (!local.isOpen || !remote.isOpen) return
-                Log.d(TAG, "relay: $e")
-                Thread.sleep(50)
+                noteError(e)
+                Thread.sleep(5) // no busy loop if the error repeats at once
             }
         }
     }
 
+    private fun noteError(e: Exception) {
+        val now = SystemClock.elapsedRealtime()
+        lastSendError = now to (e.message ?: e.javaClass.simpleName)
+        synchronized(this) {
+            errorsSinceLog++
+            if (now - lastErrorLog < 5_000) return
+            Log.i(TAG, "relay: $errorsSinceLog packet(s) failed in the last ${(now - lastErrorLog).coerceAtMost(99_000) / 1000} s, last: $e")
+            errorsSinceLog = 0
+            lastErrorLog = now
+        }
+    }
+
+    /**
+     * The relay threads copy every packet of the tunnel, so they run ahead of ordinary app
+     * threads: a relay thread that is scheduled late lets the socket buffer fill and drop.
+     */
     private fun thread(name: String, body: () -> Unit) =
-        Thread(body, name).apply { isDaemon = true }.start()
+        Thread({
+            try { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY) } catch (_: Exception) { }
+            body()
+        }, name).apply { isDaemon = true }.start()
 
     /** Never started: only for [VpnService.protect], which checks the calling app, not the instance. */
     private class Protector : VpnService()
@@ -121,6 +154,26 @@ class WarpRelay(
         } catch (_: IllegalArgumentException) {
             null
         }
+
+        /**
+         * Socket buffers for the relay. Android's default receive buffer (about 224 KB) holds
+         * under 20 ms of a 100 Mbit/s download, so a relay thread that waits a moment for the
+         * CPU loses packets (measured: 4-14 % in a fast.com run). The kernel caps the request at
+         * net.core.rmem_max/wmem_max (8 MB on the phone this was measured on).
+         */
+        private const val SOCKET_BUFFER = 4 * 1024 * 1024
+
+        private fun DatagramChannel.withBuffers(): DatagramChannel = apply {
+            try {
+                setOption(StandardSocketOptions.SO_RCVBUF, SOCKET_BUFFER)
+                setOption(StandardSocketOptions.SO_SNDBUF, SOCKET_BUFFER)
+            } catch (e: Exception) {
+                Log.w(TAG, "relay: couldn't enlarge socket buffers", e)
+            }
+        }
+
+        /** Keeps [socket] out of the VPN; false if Android refused. */
+        fun protect(socket: DatagramSocket): Boolean = Protector().protect(socket)
 
         /** A UDP port that is free right now, for WireGuard to listen on. */
         fun freeUdpPort(): Int = DatagramSocket(0).use { it.localPort }

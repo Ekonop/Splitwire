@@ -67,8 +67,24 @@
     <string name="warp_handshake">Last handshake %1$s</string>
     <string name="warp_no_handshake">No handshake yet</string>
     <string name="warp_ready_detail">Turn WARP on with the switch above.</string>
-    <string name="warp_find">Find a working endpoint</string>
-    <string name="warp_find_hint">Tries WARP endpoints until one answers. Can take a few minutes.</string>
+    <string name="warp_find">Search one by one</string>
+    <string name="warp_test">Test endpoints</string>
+    <string name="warp_test_hint">Pings WARP\'s addresses from this network and lists the fastest. Tap one to connect through it.</string>
+    <string name="warp_test_hint_on">Pings WARP\'s addresses from this network and lists the fastest. WARP pauses for a few seconds while it tests.</string>
+    <string name="warp_via">Using %1$s</string>
+    <string name="via_wifi">Wi-Fi</string>
+    <string name="via_mobile">mobile data</string>
+    <string name="via_ethernet">Ethernet</string>
+    <string name="via_other">another network</string>
+    <string name="warp_no_route">WARP\'s packets can\'t leave this network right now: %1$s</string>
+    <string name="endpoints_title">Fastest from this network</string>
+    <string name="endpoints_answered">%1$d of %2$d answered</string>
+    <string name="endpoints_hint">Round trip to each address. Lower is faster. Tap one to use it.</string>
+    <string name="endpoint_ms">%1$d ms</string>
+    <string name="endpoint_silent">No answer</string>
+    <string name="endpoint_in_use">In use</string>
+    <string name="endpoint_saved">Saved</string>
+    <string name="endpoint_use">connect through this endpoint</string>
 
     <!-- Settings -->
     <string name="apply">Apply</string>

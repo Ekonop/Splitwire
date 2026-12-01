@@ -1,7 +1,9 @@
 package io.github.arpanz.splitwire.ui
 
 import io.github.arpanz.splitwire.Defaults
+import io.github.arpanz.splitwire.EndpointTest
 import io.github.arpanz.splitwire.Phase
+import io.github.arpanz.splitwire.Via
 import io.github.arpanz.splitwire.SiteResult
 import io.github.arpanz.splitwire.SplitwireApi
 import io.github.arpanz.splitwire.UiState
@@ -21,7 +23,7 @@ import kotlinx.coroutines.launch
  * Screenshot/demo stand-in for the controller: starts from a named preset and simulates the
  * intents (no VPN, no network). Selected by MainActivity when the launch intent has `demo`.
  *
- * Presets: terms, setup, off, starting, on, on-mixed, failed, permission, searching.
+ * Presets: terms, setup, off, starting, on, on-mixed, endpoints, failed, permission, searching.
  */
 class FakeApi(preset: String) : SplitwireApi {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -72,6 +74,19 @@ class FakeApi(preset: String) : SplitwireApi {
         }
     }
 
+    override fun testWarpEndpoints() {
+        scope.launch {
+            _state.update { it.copy(warp = it.warp.copy(busy = "Testing ${Defaults.PROBE_ENDPOINTS.size} endpoints…", message = null)) }
+            delay(2500)
+            _state.update { it.copy(warp = it.warp.copy(busy = null, test = demoTest(it.warp.endpoint))) }
+        }
+    }
+
+    override fun useWarpEndpoint(endpoint: String) {
+        _state.update { it.copy(warp = it.warp.copy(endpoint = endpoint)) }
+        start()
+    }
+
     override fun permissionGranted() = start()
 
     private fun start() {
@@ -111,6 +126,16 @@ class FakeApi(preset: String) : SplitwireApi {
 
         private val registeredWarp = WarpState(registered = true, termsAccepted = true, endpoint = "188.114.97.1:854")
 
+        /** A plausible test from a network that blocks WARP's default range. */
+        private fun demoTest(current: String?): EndpointTest {
+            val pings = listOf(
+                "162.159.195.1:854" to 38, "162.159.193.1:500" to 41, "188.114.97.1:854" to 196,
+                "188.114.98.1:500" to 201, "188.114.96.1:2408" to 204, "162.159.204.1:1701" to 63,
+                "188.114.99.1:854" to 212, "162.159.192.1:2408" to null,
+            )
+            return EndpointTest(EndpointTest.rows(pings, current), answered = 21, tried = Defaults.PROBE_ENDPOINTS.size, at = System.currentTimeMillis())
+        }
+
         fun stateFor(preset: String): UiState {
             val now = System.currentTimeMillis()
             val ready = UiState(warp = registeredWarp)
@@ -119,7 +144,10 @@ class FakeApi(preset: String) : SplitwireApi {
                 "setup" -> UiState(warp = WarpState(termsAccepted = true))
                 "blocked" -> UiState(warp = WarpState(termsAccepted = true, message = "Cloudflare's registration API didn't answer (blocked?): connect timed out"))
                 "starting" -> ready.copy(phase = Phase.Starting, busy = true)
-                "on" -> ready.copy(phase = Phase.On, lastCheck = now - 12_000, warp = registeredWarp.copy(handshakeAgeSec = 14),
+                "on" -> ready.copy(phase = Phase.On, lastCheck = now - 12_000, warp = registeredWarp.copy(handshakeAgeSec = 14, via = Via.WIFI),
+                    results = Defaults.SITES.map { SiteResult(it, Verdict.PASS, "HTTP 200") })
+                "endpoints" -> ready.copy(phase = Phase.On, lastCheck = now - 12_000,
+                    warp = registeredWarp.copy(handshakeAgeSec = 14, via = Via.WIFI, test = demoTest(registeredWarp.endpoint)),
                     results = Defaults.SITES.map { SiteResult(it, Verdict.PASS, "HTTP 200") })
                 "on-mixed" -> ready.copy(phase = Phase.On, lastCheck = now - 40_000, warp = registeredWarp.copy(handshakeAgeSec = 14),
                     results = mixedResults(Defaults.SITES))

@@ -63,6 +63,8 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
     @Volatile private var onTunnelDown: (() -> Unit)? = null
     /** Peer key of the running tunnel, for its statistics. */
     @Volatile private var peerKey: Key? = null
+    /** Logs the phone's networks while the tunnel is up, and tells which one WARP rides. */
+    private val netPath = NetPath(app)
     /** The reserved-bytes relay of the current tunnel, if any. */
     private val relay = AtomicReference<WarpRelay?>(null)
     /** Why the last [findEndpoint] stopped early (not "no handshake"); null if it didn't. */
@@ -81,6 +83,7 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
             // Only a tunnel we reported up going down on its own (VPN revoked, another VPN started).
             if (newState == Tunnel.State.DOWN && reporting) {
                 reporting = false
+                netPath.stop()
                 closeRelay()
                 onTunnelDown?.let { runCatching(it).onFailure { e -> Log.w(TAG, "onTunnelDown failed", e) } }
             }
@@ -308,6 +311,7 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
         if (error == null) {
             saveEndpoint(ep)
             reporting = true
+            netPath.start()
         }
         error
     }
@@ -333,32 +337,84 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
         return ((System.currentTimeMillis() - millis) / 1000).coerceAtLeast(0)
     }
 
-    override fun findEndpoint(excludedApps: Set<String>, maxTries: Int, progress: (Int, String) -> Unit): String? =
+    override fun probeEndpoints(endpoints: List<String>): List<ProbeResult>? = synchronized(opLock) {
+        stopRequested = false
+        reporting = false
+        probeLocked(endpoints)
+    }
+
+    /** Tunnel down, then [EndpointProbe]. Call with [opLock] held. */
+    private fun probeLocked(endpoints: List<String>): List<ProbeResult>? {
+        val profile = loadProfile() ?: return null
+        return try {
+            setDown()
+            waitForOldVpn()
+            if (stopRequested) return null
+            val probe = EndpointProbe(
+                Key.fromBase64(profile.privateKey).bytes,
+                Key.fromBase64(profile.peerPublicKey).bytes,
+                WarpRelay.reservedBytes(profile.clientId),
+            )
+            probe.run(endpoints) { stopRequested }.takeUnless { stopRequested }
+        } catch (e: Exception) {
+            Log.e(TAG, "probe failed", e)
+            null
+        }
+    }
+
+    override fun networkPath(endpoint: String): NetPathInfo? {
+        val target = EndpointProbe.parse(endpoint) ?: return null
+        val path = netPath.current(target)
+        // The route can look fine while sends still fail (e.g. a network with no IPv4 behind it).
+        val recent = relay.get()?.lastSendError?.takeIf { SystemClock.elapsedRealtime() - it.first < 10_000 }
+        return if (recent != null && path.error == null) path.copy(error = recent.second) else path
+    }
+
+    override fun findEndpoint(excludedApps: Set<String>, maxTries: Int, progress: (String) -> Unit): String? =
         synchronized(opLock) {
             stopRequested = false
             reporting = false
             searchError = null
+            fun say(text: String) = runCatching { progress(text) }.onFailure { Log.w(TAG, "progress callback failed", it) }
+            /** Connected (true), no handshake there (false), or an error that would fail every endpoint (null). */
+            fun attempt(ep: String): Boolean? {
+                val error = connectRetrying(ep, excludedApps, SEARCH_TRY_SEC)
+                if (error == null) {
+                    Log.i(TAG, "WARP connected via $ep")
+                    saveEndpoint(ep)
+                    reporting = true
+                    netPath.start()
+                    return true
+                }
+                Log.i(TAG, "WARP endpoint $ep: $error")
+                // Only a missing handshake says something about this endpoint; anything else
+                // (consent gone, app backgrounded, WireGuard failing) would fail them all.
+                if (!error.startsWith(NO_HANDSHAKE) && error != CANCELLED) {
+                    searchError = error
+                    return null
+                }
+                return false
+            }
             try {
                 if (loadProfile() == null) {
                     Log.w(TAG, "findEndpoint: not registered")
                     return null
                 }
-                for ((i, ep) in Defaults.WARP_ENDPOINTS.take(maxTries).withIndex()) {
+                // First a quick ping of many endpoints at once; then a tunnel through the fastest few.
+                say("Testing ${Defaults.PROBE_ENDPOINTS.size} endpoints…")
+                val answered = probeLocked(Defaults.PROBE_ENDPOINTS).orEmpty()
+                    .filter { it.rttMs != null }.sortedBy { it.rttMs }.map { it.endpoint }.take(MAX_PROBED_TRIES)
+                // Then the slow way, one by one, for whatever the ping didn't settle.
+                val rest = Defaults.WARP_ENDPOINTS.take(maxTries).filter { it !in answered }
+                val steps = answered.map { it to "Connecting through $it" } + rest.map { it to "Trying $it" }
+                for ((i, step) in steps.withIndex()) {
                     if (stopRequested) break
-                    runCatching { progress(i + 1, ep) }.onFailure { Log.w(TAG, "progress callback failed", it) }
-                    val error = connectRetrying(ep, excludedApps, SEARCH_TRY_SEC)
-                    if (error == null) {
-                        Log.i(TAG, "WARP connected via $ep")
-                        saveEndpoint(ep)
-                        reporting = true
-                        return ep
-                    }
-                    Log.i(TAG, "WARP endpoint $ep: $error")
-                    // Only a missing handshake says something about this endpoint; anything else
-                    // (consent gone, app backgrounded, WireGuard failing) would fail them all.
-                    if (!error.startsWith(NO_HANDSHAKE) && error != CANCELLED) {
-                        searchError = error
-                        break
+                    val (ep, what) = step
+                    say("$what (${i + 1} of ${steps.size})…")
+                    when (attempt(ep)) {
+                        true -> return ep
+                        null -> break
+                        false -> {}
                     }
                 }
             } catch (e: Exception) {
@@ -474,6 +530,7 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
     }
 
     private fun setDown() {
+        netPath.stop()
         setTunnelDown()
         closeRelay()
     }
@@ -590,6 +647,8 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
         private const val POLL_MS = 500L
         /** Per-candidate wait in [findEndpoint]: an open endpoint answers in < 1 s; 8 s covers a retried initiation (every 5 s). */
         private const val SEARCH_TRY_SEC = 8
+        /** Endpoints that answered the ping, tried by tunnel before falling back to the slow search. */
+        private const val MAX_PROBED_TRIES = 4
         private const val SETTLE_WINDOW_MS = 5_000L
 
         private const val CANCELLED = "Stopped."

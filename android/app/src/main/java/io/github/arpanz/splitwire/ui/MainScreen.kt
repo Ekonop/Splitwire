@@ -84,6 +84,13 @@ import io.github.arpanz.splitwire.SiteResult
 import io.github.arpanz.splitwire.SplitwireApi
 import io.github.arpanz.splitwire.UiState
 import io.github.arpanz.splitwire.Verdict
+import io.github.arpanz.splitwire.EndpointPing
+import io.github.arpanz.splitwire.EndpointTest
+import io.github.arpanz.splitwire.Via
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
 import kotlinx.coroutines.delay
 
 @Composable
@@ -544,8 +551,17 @@ private fun WarpCard(state: UiState, api: SplitwireApi, onSetOn: (Boolean) -> Un
                             else -> Triple(AppIcons.CloudOutline, c.onSurfaceVariant, stringResource(R.string.warp_ready))
                         }
                         val endpoint = w.endpoint?.let { stringResource(R.string.warp_endpoint, it) } ?: stringResource(R.string.warp_endpoint_default)
-                        val detail = if (on) endpoint else endpoint + "\n" + stringResource(R.string.warp_ready_detail)
+                        val via = w.via?.let { stringResource(viaLabel(it)) }
+                        val detail = when {
+                            on && via != null -> endpoint + "\n" + stringResource(R.string.warp_via, via)
+                            on -> endpoint
+                            else -> endpoint + "\n" + stringResource(R.string.warp_ready_detail)
+                        }
                         WarpStatusRow(icon, color, title, detail, busy = false)
+                        if (on && w.pathError != null) {
+                            Spacer(Modifier.height(12.dp))
+                            Banner(AppIcons.Warning, stringResource(R.string.warp_no_route, w.pathError), s.warn)
+                        }
                         Spacer(Modifier.height(14.dp))
                         // Loading to done: the button morphs into a progress line while searching.
                         AnimatedContent(
@@ -564,21 +580,131 @@ private fun WarpCard(state: UiState, api: SplitwireApi, onSetOn: (Boolean) -> Un
                                 }
                             } else {
                                 Column {
-                                    PillButton(onClick = api::findWarpEndpoint, primary = false) {
-                                        Icon(AppIcons.Search, null, Modifier.size(18.dp))
+                                    PillButton(onClick = api::testWarpEndpoints, primary = false, enabled = !state.busy) {
+                                        Icon(AppIcons.Speed, null, Modifier.size(18.dp))
                                         Spacer(Modifier.width(8.dp))
-                                        Text(stringResource(R.string.warp_find), fontWeight = FontWeight.SemiBold)
+                                        Text(stringResource(R.string.warp_test), fontWeight = FontWeight.SemiBold)
                                     }
                                     Spacer(Modifier.height(10.dp))
-                                    Caption(stringResource(R.string.warp_find_hint))
+                                    Caption(stringResource(if (on) R.string.warp_test_hint_on else R.string.warp_test_hint))
                                 }
                             }
                         }
+                        EndpointList(
+                            test = w.test,
+                            current = w.endpoint,
+                            on = on,
+                            enabled = w.busy == null && !state.busy,
+                            onPick = api::useWarpEndpoint,
+                        )
                         WarpMessage(w.message)
+                        // Nothing answered the quick test: offer the slow search, one tunnel at a time.
+                        AnimatedVisibility(w.busy == null && w.test?.answered == 0) {
+                            TextButton(onClick = api::findWarpEndpoint, enabled = !state.busy, modifier = Modifier.padding(top = 6.dp)) {
+                                Icon(AppIcons.Search, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(stringResource(R.string.warp_find))
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+private fun viaLabel(via: Via) = when (via) {
+    Via.WIFI -> R.string.via_wifi
+    Via.MOBILE -> R.string.via_mobile
+    Via.ETHERNET -> R.string.via_ethernet
+    Via.OTHER -> R.string.via_other
+}
+
+/**
+ * The last endpoint test: the fastest addresses from this network, each with its round trip
+ * and a bar to compare them at a glance. Tapping one connects through it.
+ */
+@Composable
+private fun EndpointList(test: EndpointTest?, current: String?, on: Boolean, enabled: Boolean, onPick: (String) -> Unit) {
+    val c = MaterialTheme.colorScheme
+    AnimatedVisibility(test != null && test.rows.isNotEmpty(), enter = expandVertically(smooth()) + fadeIn(), exit = shrinkVertically(smooth()) + fadeOut()) {
+        var last by remember { mutableStateOf(test) }
+        if (test != null && test.rows.isNotEmpty()) last = test
+        val t = last ?: return@AnimatedVisibility
+        val slowest = t.rows.mapNotNull { it.rttMs }.maxOrNull() ?: 1
+        Column {
+            Spacer(Modifier.height(14.dp))
+            Panel(color = c.surfaceContainerHigh, radius = 20.dp) {
+                Column(Modifier.padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 8.dp)) {
+                    Text(stringResource(R.string.endpoints_title), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Caption(stringResource(R.string.endpoints_answered, t.answered, t.tried))
+                    Spacer(Modifier.height(6.dp))
+                    for (row in t.rows) {
+                        EndpointRow(row, slowest, isCurrent = row.endpoint == current, on = on, enabled = enabled, onPick = onPick)
+                    }
+                    Caption(stringResource(R.string.endpoints_hint), Modifier.padding(top = 6.dp, bottom = 6.dp, end = 4.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EndpointRow(row: EndpointPing, slowest: Int, isCurrent: Boolean, on: Boolean, enabled: Boolean, onPick: (String) -> Unit) {
+    val s = LocalStatusColors.current
+    val c = MaterialTheme.colorScheme
+    val rtt = row.rttMs
+    val color = when {
+        rtt == null -> c.outline
+        rtt < 80 -> s.good
+        rtt < 180 -> s.warn
+        else -> s.bad
+    }
+    val pickable = enabled && !(isCurrent && on)
+    val latency = if (rtt != null) stringResource(R.string.endpoint_ms, rtt) else stringResource(R.string.endpoint_silent)
+    // The clickable merges the row's texts (endpoint, In use/Saved, latency) for TalkBack.
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(enabled = pickable, onClickLabel = stringResource(R.string.endpoint_use)) { onPick(row.endpoint) }
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(10.dp).clip(CircleShape).background(color))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                row.endpoint,
+                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                color = if (rtt == null) c.onSurfaceVariant else c.onSurface,
+                maxLines = 1,
+            )
+            if (isCurrent) {
+                Text(
+                    stringResource(if (on) R.string.endpoint_in_use else R.string.endpoint_saved),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.onSurfaceVariant,
+                )
+            }
+        }
+        // Relative to the slowest row: enough to compare without reading numbers.
+        if (rtt != null) {
+            Box(Modifier.width(44.dp).height(4.dp).clip(CircleShape).background(c.surfaceContainerHighest)) {
+                Box(Modifier.fillMaxWidth((rtt.toFloat() / slowest).coerceIn(0.08f, 1f)).height(4.dp).clip(CircleShape).background(color))
+            }
+            Spacer(Modifier.width(10.dp))
+        }
+        Text(
+            latency,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = if (rtt == null) c.onSurfaceVariant else color,
+            modifier = Modifier.widthIn(min = 52.dp),
+            textAlign = TextAlign.End,
+        )
     }
 }
 

@@ -27,6 +27,13 @@ interface SplitwireApi {
     fun registerWarp(overMobileData: Boolean = false)
     /** Try candidate endpoints until a handshake succeeds; saves the winner. */
     fun findWarpEndpoint()
+    /**
+     * Pings WARP's endpoints and lists the fastest ([WarpState.test]). WARP pauses for a few
+     * seconds meanwhile, then comes back (on the fastest endpoint if its own didn't answer).
+     */
+    fun testWarpEndpoints()
+    /** Turn WARP on through [endpoint] (from the list), keeping it if it connects. */
+    fun useWarpEndpoint(endpoint: String)
     /** Called after the user granted VPN permission. */
     fun permissionGranted()
 }
