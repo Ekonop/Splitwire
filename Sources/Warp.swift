@@ -299,13 +299,20 @@ enum Warp {
             usleep(500_000)
             if status() == "Connected" { return true }
         }
-        return false
+        // One last look: a connection that came up while the last status was being read counts
+        // (else the caller tears down a tunnel that just worked).
+        return status() == "Connected"
     }
 
     /// Tries each candidate endpoint over WireGuard until WARP connects. Leaves WARP connected
-    /// on the winner. If none works, removes the override and disconnects.
+    /// on the winner. If none works, disconnects and puts back the override it started with (an
+    /// endpoint that worked before), or removes the override if there was none.
     /// `progress` is called (on the calling thread) before each attempt. Runs for minutes at worst.
     static func findEndpoint(maxTries: Int = 16, progress: (Int, String) -> Void) -> Result<String, Failure> {
+        // Put back afterwards if nothing better is found: an endpoint that worked before may just
+        // have been slow this time, and without it the next connect starts on WARP's own
+        // addresses, which a network like this blocks.
+        let prior = endpointOverride()
         cmd(["tunnel", "protocol", "set", "WireGuard"])
         var outcome = Result<String, Failure>.failure(.noEndpoint)
         for (i, ep) in candidates.prefix(maxTries).enumerated() {
@@ -318,14 +325,20 @@ enum Warp {
                 outcome = .failure(refused(r.out))
                 break
             }
+            let started = Date()
             if waitConnected(14) {
-                Log.write("WARP connected via \(ep)")
+                Log.write("WARP connected via \(ep) after \(String(format: "%.1f", Date().timeIntervalSince(started))) s")
                 return .success(ep)
             }
             Log.write("WARP endpoint \(ep) did not connect")
         }
         cmd(["disconnect"])
-        cmd(["tunnel", "endpoint", "reset"])
+        if let prior, !prior.isEmpty {
+            Log.write("WARP endpoint search found nothing new; keeping \(prior)")
+            cmd(["tunnel", "endpoint", "set", prior])
+        } else {
+            cmd(["tunnel", "endpoint", "reset"])
+        }
         return outcome
     }
 }

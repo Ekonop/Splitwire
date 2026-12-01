@@ -565,7 +565,11 @@ final class Controller {
         }
         let how = Warp.endpointOverride() == nil ? "on its own addresses" : "with the saved endpoint"
         if let error = Warp.connect() { return error }
-        if Warp.waitConnected(14) { Log.write("WARP connected \(how)"); return self.rekeyIfFresh(progress) }
+        let started = Date()
+        if Warp.waitConnected(14) {
+            Log.write("WARP connected \(how) after \(String(format: "%.1f", Date().timeIntervalSince(started))) s")
+            return self.rekeyIfFresh(progress)
+        }
         if let noKey {
             // Without a WireGuard key every endpoint fails the same way.
             Log.write("WARP did not connect and has no WireGuard key; not searching")

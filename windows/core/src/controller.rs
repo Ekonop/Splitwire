@@ -889,8 +889,10 @@ fn warp_connect_job(progress: &mut dyn FnMut(String), stop: &dyn Fn() -> bool) -
     if !warp::connect() {
         return false; // WARP refused; run_warp shows its words
     }
+    let started = std::time::Instant::now();
     if warp::wait_connected(14, stop) {
-        crate::log!("WARP connected {}", if saved.is_some() { "with the saved endpoint" } else { "on its own addresses" });
+        crate::log!("WARP connected {} after {:.1} s",
+            if saved.is_some() { "with the saved endpoint" } else { "on its own addresses" }, started.elapsed().as_secs_f32());
         return rekey_if_fresh(progress, stop);
     }
     if stop() {

@@ -159,7 +159,9 @@ pub fn wait_connected(seconds: u32, stop: &dyn Fn() -> bool) -> bool {
             return true;
         }
     }
-    false
+    // One last look: a connection that came up while the last status was being read counts
+    // (else the caller tears down a tunnel that just worked).
+    !stop() && status().as_deref() == Some("Connected")
 }
 
 /// Disconnects and waits up to `seconds` for WARP to say so; asks once more if it doesn't.
@@ -558,10 +560,15 @@ pub fn candidates() -> Vec<String> {
 }
 
 /// Tries candidates over WireGuard until one connects; leaves WARP connected on it. If none
-/// does (or `stop()` turns true), removes the override and disconnects, so WARP is never left
-/// trying an address that doesn't answer. `progress(i, endpoint)` before each try.
+/// does (or `stop()` turns true), disconnects and puts back the override it started with (an
+/// endpoint that worked before), or removes the override if there was none, so WARP isn't left
+/// on the last address tried. `progress(i, endpoint)` before each try.
 /// The tunnel protocol stays WireGuard (the endpoints tried are WireGuard ones).
 pub fn find_endpoint(max_tries: usize, progress: &mut dyn FnMut(usize, &str), stop: &dyn Fn() -> bool) -> Option<String> {
+    // Put back afterwards if nothing better is found: an endpoint that worked before may just
+    // have been slow this time (or the search was stopped), and without it the next connect
+    // starts on WARP's own addresses, which a network like this blocks.
+    let prior = endpoint_override();
     let set = cmd(&["tunnel", "protocol", "set", "WireGuard"]);
     let set_ok = set.0 == 0;
     log_failure("tunnel protocol set WireGuard", set);
@@ -595,8 +602,9 @@ pub fn find_endpoint(max_tries: usize, progress: &mut dyn FnMut(usize, &str), st
             // WARP itself refused (not set up, or another problem): no endpoint will help.
             break;
         }
+        let started = std::time::Instant::now();
         if wait_connected(14, stop) {
-            crate::log!("WARP connected via {ep}");
+            crate::log!("WARP connected via {ep} after {:.1} s", started.elapsed().as_secs_f32());
             return Some(ep.clone());
         }
         if stop() {
@@ -618,7 +626,15 @@ pub fn find_endpoint(max_tries: usize, progress: &mut dyn FnMut(usize, &str), st
         }
     }
     cmd(&["disconnect"]);
-    cmd(&["tunnel", "endpoint", "reset"]);
+    match prior {
+        Some(p) => {
+            crate::log!("WARP endpoint search found nothing new; keeping {p}");
+            log_failure(&format!("tunnel endpoint set {p}"), cmd(&["tunnel", "endpoint", "set", &p]));
+        }
+        None => {
+            cmd(&["tunnel", "endpoint", "reset"]);
+        }
+    }
     None
 }
 
