@@ -9,9 +9,11 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import io.github.arpanz.splitwire.MainActivity
 import io.github.arpanz.splitwire.Phase
+import io.github.arpanz.splitwire.R
 import io.github.arpanz.splitwire.Splitwire
 import io.github.arpanz.splitwire.UiState
 import io.github.arpanz.splitwire.ui.Shortcuts
+import io.github.arpanz.splitwire.ui.warpNoReplies
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -64,19 +66,21 @@ class ToggleTile : TileService() {
 
     private fun render(s: UiState) {
         val tile = qsTile ?: return
-        tile.label = "Splitwire"
+        tile.label = getString(R.string.app_name)
         tile.state = when (s.phase) {
             Phase.On, Phase.Starting -> Tile.STATE_ACTIVE
             else -> Tile.STATE_INACTIVE
         }
-        tile.subtitle = when (s.phase) {
-            Phase.Starting -> "Starting…"
-            Phase.Stopping -> "Stopping…"
-            is Phase.Failed -> "Failed"
-            Phase.NeedsPermission -> "Needs permission"
-            Phase.On -> "WARP on"
-            else -> "WARP off"
-        }
+        tile.subtitle = getString(
+            when (s.phase) {
+                Phase.Starting -> R.string.tile_turning_on
+                Phase.Stopping -> R.string.tile_turning_off
+                is Phase.Failed -> R.string.tile_failed // a tap opens the app and tries again
+                Phase.NeedsPermission -> R.string.tile_permission
+                Phase.On -> if (s.warpNoReplies) R.string.tile_no_reply else R.string.tile_on
+                Phase.Off -> R.string.tile_off
+            },
+        )
         tile.updateTile()
     }
 

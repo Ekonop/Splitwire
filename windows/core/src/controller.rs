@@ -29,23 +29,142 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::engine::{self, Engine};
 use crate::pac::{self, PacServer};
 use crate::probe::{self, SiteResult};
 use crate::proxy::{self, ConnSettings, PROXY_TYPE_AUTO_PROXY_URL, PROXY_TYPE_DIRECT};
 use crate::settings::{self, Settings, DEFAULT_FLAGS, PAC_PORT, SOCKS_PORT};
+use crate::warp::{KeyStep, SearchEnd};
 use crate::{autostart, warp};
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(tag = "kind", content = "message", rename_all = "lowercase")]
 pub enum Phase { Off, Starting, Stopping, On, Failed(String) }
 
-/// The WARP action running (alongside `WarpState::busy`).
+/// The WARP action running (alongside `WarpState::activity`).
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-pub enum WarpJob { Connect, Find, Disconnect }
+pub enum WarpJob {
+    Connect,
+    Find,
+    Disconnect,
+    /// Finishing WARP's setup on its own, the first time it is seen connected (not started by
+    /// the user).
+    Setup,
+}
+
+/// What a WARP job is doing now. JSON: `{"kind": "trying", "i": 3, "n": 16, "left_s": 308}`.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Step {
+    /// The first try (up to `warp::TRY_SECONDS`), on the saved address or WARP's own ones;
+    /// `max_s`: the most the whole connect (with a search after it) can take.
+    Connecting { saved: bool, max_s: u64 },
+    /// Trying address `i` of `n` (`i` 0: the search is about to start); `left_s`: the most
+    /// the rest of the search can take.
+    Trying { i: usize, n: usize, left_s: u64 },
+    /// Getting WARP a key that also works on networks that block it.
+    FinishingSetup,
+    /// Turning WARP back on after that.
+    Reconnecting,
+    /// Putting WARP's own settings back (WireGuard didn't connect where MASQUE did).
+    RestoringSettings,
+    TurningOff,
+    /// The user clicked Stop; WARP ends off.
+    Stopping,
+}
+
+impl Step {
+    pub fn connecting(saved: bool) -> Step {
+        Step::Connecting { saved, max_s: connect_seconds(search_size()) }
+    }
+
+    pub fn trying(i: usize, n: usize) -> Step {
+        Step::Trying { i, n, left_s: seconds_left(i, n) }
+    }
+
+    /// Stop is offered (and works) only while trying addresses, never while WARP's setup is
+    /// being changed.
+    pub fn stoppable(self) -> bool {
+        matches!(self, Step::Connecting { .. } | Step::Trying { .. })
+    }
+}
+
+/// A `Step` and when it started (Unix ms).
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+pub struct Activity {
+    #[serde(flatten)]
+    pub step: Step,
+    pub started_ms: u64,
+}
+
+impl Activity {
+    pub fn new(step: Step) -> Activity {
+        Activity { step, started_ms: now_ms() }
+    }
+}
+
+/// Addresses a search tries.
+pub fn search_size() -> usize {
+    warp::MAX_TRIES.min(warp::candidates().len())
+}
+
+/// What a try costs on top of its `warp::TRY_SECONDS` wait: turning WARP off first, setting
+/// the address, a handful of warp-cli runs. A guess; the log has each try's real seconds.
+pub const TRY_OVERHEAD_S: u64 = 4;
+
+/// The most one try takes, for the time estimates (18 + 4 = 22 s).
+fn per_try_seconds() -> u64 {
+    u64::from(warp::TRY_SECONDS) + TRY_OVERHEAD_S
+}
+
+/// The most a connect can take: the first try, then a search of `n` addresses.
+pub fn connect_seconds(n: usize) -> u64 {
+    per_try_seconds() * (1 + n as u64)
+}
+
+/// The most the rest of a search can take while it tries address `i` of `n` (`i` 0: before
+/// the first).
+pub fn seconds_left(i: usize, n: usize) -> u64 {
+    per_try_seconds() * (n + 1).saturating_sub(i.max(1)) as u64
+}
+
+/// Why the last WARP action didn't work, for the panel's card. JSON: `{"kind": "no_address",
+/// "tried": 16, "in_a_row": 1}`. Raw text (`detail`) only goes under "Technical details".
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Problem {
+    /// Getting Cloudflare's installer failed; `sign_in`: something else came back (a sign-in or
+    /// block page).
+    DownloadBlocked { sign_in: bool, detail: String },
+    /// msiexec's exit code (1618: another installation is running); None if it couldn't start.
+    InstallFailed { code: Option<i32> },
+    /// WARP refused because its first-time setup (terms) isn't done.
+    NotSetUp { detail: String },
+    /// WARP refused, or didn't connect, for another reason.
+    Refused { detail: Option<String> },
+    /// The search tried this many addresses and none connected; the `in_a_row`th time this
+    /// session (reset whenever WARP connects).
+    NoAddress { tried: usize, in_a_row: u32 },
+    /// WARP didn't come back on after Splitwire finished its setup.
+    ReconnectFailed,
+    /// WARP kept dialing MASQUE although set to WireGuard.
+    KeepsOtherSetting { version: Option<String> },
+    /// WARP didn't confirm it turned off.
+    DisconnectFailed,
+}
+
+/// Good news shown until OK (or the next WARP action).
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Notice {
+    /// The one-time hotspot step worked: WARP's key now works on this network too.
+    SetupDone,
+    /// WARP turned on after a trip to the phone's hotspot (for the download or WARP's setup).
+    OnAfterHotspot,
+}
 
 /// How the test sites are checked.
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
@@ -82,14 +201,26 @@ pub struct WarpState {
     pub full_tunnel: bool,
     /// False until the first status read finished.
     pub loaded: bool,
-    /// Progress text while a connect / endpoint search / disconnect runs.
-    pub busy: Option<String>,
-    /// Which action `busy` is for.
+    /// What a connect / search / disconnect / setup job is doing; None when none runs.
+    pub activity: Option<Activity>,
+    /// Which action `activity` is for.
     pub job: Option<WarpJob>,
-    /// The switch went off during a connect or search, which is stopping (WARP ends off).
-    pub stopping: bool,
-    /// Shown under the WARP card after a failed search (or a failed download of WARP).
-    pub message: Option<String>,
+    /// Why the last WARP action (or getting WARP) didn't work.
+    pub problem: Option<Problem>,
+    pub notice: Option<Notice>,
+    /// WARP needs its one-time setup on a phone's hotspot (saved in settings.json).
+    pub needs_hotspot: bool,
+    /// Times that setup step failed while the card was up.
+    pub needs_hotspot_failures: u32,
+    /// Why it failed last (for "Technical details"; in memory only, so None after a restart).
+    pub hotspot_detail: Option<String>,
+    /// The user was sent to a hotspot (to download WARP, or for its setup): once WARP is on,
+    /// say they can go back. In memory only.
+    pub hotspot_trip: bool,
+    /// The most a connect can take, in seconds (for the panel's "up to N minutes").
+    pub connect_s: u64,
+    /// The most a search ("Try other addresses") can take, in seconds.
+    pub search_s: u64,
     /// Getting WARP while it isn't installed.
     pub get: GetWarp,
     /// Megabytes of the installer downloaded so far.
@@ -112,8 +243,11 @@ pub struct State {
     /// Unix seconds of the last finished check.
     pub last_check: Option<u64>,
     pub checking: bool,
-    /// e.g. "A VPN connection (Work VPN) is active, so the bypass may not apply."
+    /// e.g. "Another VPN (Work VPN) is on, so the bypass may not work. …"
     pub note: Option<String>,
+    /// The bypass stopped because ciadpi.exe is missing or couldn't start: an antivirus may
+    /// have removed or blocked it.
+    pub ciadpi_blocked: bool,
     pub warp: WarpState,
     pub flags: String,
     pub default_flags: String,
@@ -145,11 +279,19 @@ pub enum Command {
     /// Connect with the saved endpoint override; if there is none or it doesn't connect,
     /// search for a working endpoint.
     WarpConnect,
-    /// Disconnect; while a connect or search runs, stops it (and WARP ends disconnected).
+    /// Turn WARP off. While a job runs, the same as `WarpStop`.
     WarpDisconnect,
+    /// Stop a connect or search while it tries addresses (WARP ends off).
+    WarpStop,
+    /// "Try other addresses".
     WarpFind,
     /// "Get Cloudflare WARP": download Cloudflare's installer and run it (see `get_warp`).
     GetWarp,
+    /// Opens the downloaded installer again while Cloudflare's installer is open. (The panel no
+    /// longer offers it: a second installer next to the first only offers repair or remove.)
+    OpenInstaller,
+    /// OK on a notice ("Done. WARP is set up.", "WARP is on").
+    DismissNotice,
     SetLogin(bool),
     /// The panel opened/closed: WARP status is polled every 2 s while it is open.
     PanelVisible(bool),
@@ -163,11 +305,13 @@ const WARP_POLL_TICKS: u64 = 4; // 2 s, while the panel is open
 const WARP_IDLE_POLL_TICKS: u64 = 20; // 10 s otherwise, so the tray stays right
 const TICK: Duration = Duration::from_millis(500);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
-const WARP_SEARCH_FAILED: &str =
-    "No endpoint got through. The network seems to block WARP by address; the log lists the ones tried.";
-const WARP_RECONNECT_FAILED: &str =
-    "WARP didn't reconnect after Splitwire tried to get it a WireGuard key. Turn it on again; the log has the details.";
-const WARP_DISCONNECT_FAILED: &str = "WARP did not confirm that it disconnected. Check the Cloudflare WARP app.";
+/// Automatic searches after the one-time hotspot setup (see `Model::resume_left`).
+const RESUME_TRIES: u8 = 2;
+/// How long WARP must read not Connected before one starts (and Disconnected by the user
+/// before the automatic search gives up).
+const RESUME_AFTER: Duration = Duration::from_secs(30);
+/// How long after the setup the automatic search stays armed.
+const RESUME_FOR: Duration = Duration::from_secs(60 * 60);
 
 /// What a set of check results is valid for. Any change means new results.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,7 +335,7 @@ impl Route {
 /// Only in a full-tunnel mode: in the DNS-only and proxy modes a direct check would go out on
 /// the open network.
 fn warp_connected(w: &WarpState) -> bool {
-    w.busy.is_none() && w.status.as_deref() == Some("Connected") && w.full_tunnel
+    w.activity.is_none() && w.status.as_deref() == Some("Connected") && w.full_tunnel
 }
 
 /// The bypass when it is on; else WARP when it is connected; else no checks.
@@ -222,6 +366,10 @@ fn now_secs() -> Option<u64> {
     SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs())
 }
 
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
 fn conn_name(c: &Option<String>) -> String {
     c.clone().unwrap_or_else(|| "LAN".to_string())
 }
@@ -232,7 +380,7 @@ fn routing(s: &Settings) -> Vec<String> {
 }
 
 fn vpn_note() -> Option<String> {
-    proxy::active_vpn().map(|name| format!("A VPN connection ({name}) is active, so the bypass may not apply."))
+    proxy::active_vpn().map(|name| format!("Another VPN ({name}) is on, so the bypass may not work. Turn that VPN off to use the bypass."))
 }
 
 /// The public state plus what only the controller needs, under one lock.
@@ -248,6 +396,31 @@ struct Model {
     warp_refresh_again: bool,
     /// The path the current results (and the session) are for.
     route: Option<Route>,
+    /// Searches in a row this session that found no address (reset when WARP connects).
+    no_address_in_a_row: u32,
+    /// After the one-time hotspot setup ("Done. WARP is set up.", or "WARP is on" after a
+    /// trip to a hotspot) no address that gets through the usual network is saved yet, so back
+    /// there WARP sits at Connecting. While this is above 0 ("armed"), the status poll starts a
+    /// search by itself (`resume_tick`), at most this many more times. In memory only.
+    resume_left: u8,
+    /// Armed, and a job of Splitwire's left WARP off: a Disconnected is ours, not the user's.
+    off_by_us: bool,
+    /// While armed: since when WARP has read not Connected with nothing of ours running.
+    not_on_since: Option<Instant>,
+    /// While armed: since when WARP has read a Disconnected that isn't ours (`off_by_us`
+    /// false) with nothing of ours running: the user (or WARP's app) turned it off.
+    user_off_since: Option<Instant>,
+    /// When the automatic search was armed (it ends `RESUME_FOR` later).
+    armed_at: Option<Instant>,
+    /// The last automatic search found no IPv4 route (logged once, not on every poll).
+    resume_no_route: bool,
+    /// The user was really told to use a hotspot: the WARP download was blocked, or Turn WARP
+    /// on was refused because WARP's setup isn't done (`Problem::NotSetUp`; its card sends the
+    /// user to the hotspot, the main path on a network that blocks a fresh WARP's setup). Unlike
+    /// `hotspot_trip`, a registration status seen by the poll alone doesn't count (a fresh
+    /// install shows one on any network). Only then is a new WireGuard key that doesn't connect
+    /// here kept, rather than going back to MASQUE.
+    sent_to_hotspot: bool,
 }
 
 impl Model {
@@ -270,6 +443,123 @@ impl Model {
     fn retarget_kick(&mut self) -> bool {
         self.retarget() && self.route.is_some()
     }
+
+    /// WARP reads Connected with no job running, by any route (a job of ours, WARP's own app,
+    /// a reconnect): the last problem is solved, and after a trip to a hotspot, say so (and
+    /// turn WARP on again by itself back on the usual network).
+    fn warp_came_on(&mut self) {
+        let w = &mut self.state.warp;
+        self.no_address_in_a_row = 0;
+        w.problem = None;
+        if w.hotspot_trip {
+            w.hotspot_trip = false;
+            self.sent_to_hotspot = false;
+            if w.notice.is_none() {
+                w.notice = Some(Notice::OnAfterHotspot);
+                self.arm_resume("WARP is on after a trip to a hotspot");
+            }
+        }
+    }
+
+    /// The one-time hotspot setup is done: back on the usual network, turn WARP on by itself.
+    fn arm_resume(&mut self, why: &str) {
+        self.resume_left = RESUME_TRIES;
+        self.off_by_us = false;
+        self.not_on_since = None;
+        self.user_off_since = None;
+        self.armed_at = Some(Instant::now());
+        crate::log!("WARP auto-resume armed: {why}");
+    }
+
+    fn disarm_resume(&mut self, why: &str) {
+        if self.resume_left > 0 {
+            crate::log!("WARP auto-resume off: {why}");
+        }
+        self.resume_left = 0;
+        self.off_by_us = false;
+        self.not_on_since = None;
+        self.user_off_since = None;
+        self.armed_at = None;
+    }
+
+    /// Nothing will turn WARP on by itself any more: disarm, and the notice that said it would
+    /// ("Done. WARP is set up.", or "WARP is on" after a hotspot trip) goes.
+    fn give_up_resume(&mut self, why: &str) {
+        self.disarm_resume(why);
+        self.state.warp.notice = None;
+    }
+
+    /// A job's end found the one-time hotspot setup no longer needed and WARP's key a WireGuard
+    /// one: "Done. WARP is set up." and the automatic search after it. Not when the job was
+    /// stopped (the click or a late one, while Stopping shows) or was turning WARP off: a user
+    /// who turned WARP off never ends with "Done" and WARP turning itself on again. True if so.
+    fn setup_done_at_job_end(&mut self, kind: WarpJob, stopped: bool) -> bool {
+        let stopping = matches!(self.state.warp.activity, Some(a) if a.step == Step::Stopping);
+        if stopped || stopping || kind == WarpJob::Disconnect {
+            crate::log!("WARP's one-time setup is done; not saying so, the job was {}",
+                if kind == WarpJob::Disconnect { "turning WARP off" } else { "stopped" });
+            return false;
+        }
+        self.state.warp.notice = Some(Notice::SetupDone);
+        self.arm_resume("the one-time setup is done");
+        true
+    }
+
+    /// On each status read: true when an automatic search should start now. Armed; nothing of
+    /// ours running (no WARP job, no download or install); WARP not Connected for
+    /// `RESUME_AFTER` in a row; and at Connecting (redialing addresses this network may block),
+    /// or Disconnected by a job of ours. A Disconnected of the user's (or WARP's app) never
+    /// starts one. Connected doesn't disarm: it is Connected on the hotspot right after "Done".
+    /// It does end "ours": once WARP has been on again, a later Disconnected is the user's.
+    /// With nothing of ours running, it gives up (disarms, and the notice goes) after a
+    /// Disconnected of the user's for `RESUME_AFTER` in a row (it would only fight them), and
+    /// `RESUME_FOR` after it was armed.
+    fn resume_tick(&mut self, now: Instant) -> bool {
+        if self.resume_left == 0 {
+            return false;
+        }
+        let w = &self.state.warp;
+        let busy = w.activity.is_some() || w.job.is_some() || w.get != GetWarp::Idle;
+        let status = w.status.as_deref();
+        if !busy && self.armed_at.is_some_and(|t| now.saturating_duration_since(t) >= RESUME_FOR) {
+            self.give_up_resume(&format!("{} min since it was armed", RESUME_FOR.as_secs() / 60));
+            return false;
+        }
+        if !busy && status == Some("Disconnected") && !self.off_by_us {
+            let since = *self.user_off_since.get_or_insert(now);
+            if now.saturating_duration_since(since) >= RESUME_AFTER {
+                self.give_up_resume(&format!("WARP was turned off another way (Disconnected for {} s)", RESUME_AFTER.as_secs()));
+                return false;
+            }
+        } else {
+            self.user_off_since = None;
+        }
+        if busy || status == Some("Connected") {
+            if !busy && status == Some("Connected") {
+                self.off_by_us = false;
+            }
+            self.not_on_since = None;
+            return false;
+        }
+        let since = *self.not_on_since.get_or_insert(now);
+        if now.duration_since(since) < RESUME_AFTER {
+            return false;
+        }
+        status == Some("Connecting") || (status == Some("Disconnected") && self.off_by_us)
+    }
+}
+
+/// Who started a WARP job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum By {
+    /// The user (the switch, Try again, Try other addresses): clears a notice still up, and the
+    /// automatic search after the hotspot setup.
+    User,
+    /// Splitwire, as part of something else (the setup after WARP connected, the disconnect after
+    /// a late Stop).
+    Splitwire,
+    /// Splitwire's automatic search after the one-time hotspot setup (`Model::resume_tick`).
+    Resume,
 }
 
 enum Job {
@@ -525,8 +815,13 @@ impl Shared {
             }
             sh.update(|m| {
                 m.state.login_enabled = enabled;
-                if let Err(e) = result {
-                    m.state.login_message = Some(format!("Could not change it: {e}"));
+                if result.is_err() {
+                    // The reason is in the log.
+                    m.state.login_message = Some(if on {
+                        "Couldn't turn this on. Try again."
+                    } else {
+                        "Couldn't turn this off. Try again, or turn Splitwire off in Task Manager > Startup apps."
+                    }.to_string());
                 }
             });
         });
@@ -561,7 +856,7 @@ impl Shared {
         let spawned = std::thread::Builder::new().name("splitwire-warp-status".into()).spawn(move || {
             let read = catch_unwind(|| (warp::status(), if endpoint { Some(warp::settings()) } else { None }));
             // Only tell the UI when something changed: this runs every few seconds.
-            let (changed, again, kick, newly_connected) = {
+            let (changed, again, kick, newly_connected, resume) = {
                 let mut m = lock(&sh.model);
                 let before = m.state.warp.clone();
                 m.warp_refreshing = false;
@@ -574,11 +869,29 @@ impl Shared {
                     }
                 }
                 m.state.warp.loaded = true;
+                // WARP's own setup isn't done: it may need a hotspot, so once WARP is on, the
+                // panel says the user can go back.
+                if m.state.warp.status.as_deref().is_some_and(warp::status_needs_setup) {
+                    m.state.warp.hotspot_trip = true;
+                }
+                let idle = m.state.warp.activity.is_none();
+                let status_is = |want: &str| m.state.warp.status.as_deref() == Some(want);
+                let (connected_now, disconnected_now) = (status_is("Connected"), status_is("Disconnected"));
+                // "WARP is on" after a hotspot trip goes once WARP isn't on, unless Splitwire is
+                // to turn it on again by itself (the panel then shows the real status).
+                if idle && !connected_now && m.state.warp.notice == Some(Notice::OnAfterHotspot) && m.resume_left == 0 {
+                    m.state.warp.notice = None;
+                }
+                // "WARP didn't turn off": turned off another way (in WARP's app, as the card says).
+                if idle && disconnected_now && m.state.warp.problem == Some(Problem::DisconnectFailed) {
+                    m.state.warp.problem = None;
+                }
+                let resume = m.resume_tick(Instant::now());
                 let moved = m.retarget();
                 let kick = moved && m.route.is_some();
                 let connected = |s: &Option<String>| s.as_deref() == Some("Connected");
-                let newly_connected = !connected(&before.status) && connected(&m.state.warp.status) && m.state.warp.busy.is_none();
-                (moved || m.state.warp != before, std::mem::take(&mut m.warp_refresh_again), kick, newly_connected)
+                let newly_connected = !connected(&before.status) && connected(&m.state.warp.status) && m.state.warp.activity.is_none();
+                (moved || m.state.warp != before, std::mem::take(&mut m.warp_refresh_again), kick, newly_connected, resume)
             };
             if changed {
                 sh.notify();
@@ -589,9 +902,21 @@ impl Shared {
             if again {
                 sh.refresh_warp(true);
             }
-            // Connected, so Cloudflare is reachable: the time to get a fresh WARP a WireGuard key.
-            if newly_connected && catch_unwind(warp::setup_rekey_needed).ok().flatten().is_some() {
-                sh.run_warp(WarpJob::Connect, "Getting WARP a WireGuard key…", WARP_RECONNECT_FAILED, warp_setup_key_job);
+            if resume {
+                sh.resume();
+            }
+            if newly_connected {
+                // Connected, so Cloudflare is reachable: the time to finish a fresh WARP's setup
+                // (its end does what `warp_came_on` does).
+                if catch_unwind(warp::setup_rekey_needed).ok().flatten().is_some() {
+                    sh.run_warp(WarpJob::Setup, Step::FinishingSetup, By::Splitwire, warp_setup_key_job);
+                } else {
+                    sh.update(|m| {
+                        if m.state.warp.activity.is_none() && m.state.warp.status.as_deref() == Some("Connected") {
+                            m.warp_came_on();
+                        }
+                    });
+                }
             }
         });
         if spawned.is_err() {
@@ -606,15 +931,20 @@ impl Shared {
             return;
         }
         crate::log!("Cloudflare WARP {}", if installed { "found" } else { "is no longer installed" });
+        if !installed && lock(&self.settings).needs_hotspot {
+            self.save_hotspot(false, 0, None);
+        }
         let kick = self.update(|m| {
             m.state.warp.installed = installed;
             m.state.warp.loaded = !installed;
-            m.state.warp.message = None;
+            m.state.warp.problem = None;
             if !installed {
                 m.state.warp.status = None;
                 m.state.warp.endpoint = None;
                 m.state.warp.mode = None;
                 m.state.warp.full_tunnel = false;
+                m.state.warp.notice = None;
+                m.disarm_resume("WARP is no longer installed");
             }
             m.retarget_kick()
         });
@@ -624,11 +954,91 @@ impl Shared {
         self.refresh_warp(true);
     }
 
+    /// Saves the one-time hotspot flag (written by the worker, which owns settings.json) and
+    /// shows it.
+    fn save_hotspot(&self, needs: bool, failures: u32, device: Option<String>) {
+        {
+            let mut s = lock(&self.settings);
+            s.needs_hotspot = needs;
+            s.needs_hotspot_failures = failures;
+            s.hotspot_device = device;
+        }
+        self.enqueue(Job::PersistSettings);
+        self.update(|m| {
+            m.state.warp.needs_hotspot = needs;
+            m.state.warp.needs_hotspot_failures = failures;
+            if !needs {
+                m.state.warp.hotspot_detail = None;
+            }
+        });
+    }
+
+    /// At start: the saved hotspot flag may be stale (WARP removed, reset or set up again while
+    /// Splitwire was closed). Checked once, on its own thread.
+    fn recheck_hotspot(self: &Arc<Self>) {
+        let device = {
+            let s = lock(&self.settings);
+            if !s.needs_hotspot {
+                return;
+            }
+            s.hotspot_device.clone()
+        };
+        let sh = self.clone();
+        let _ = std::thread::Builder::new().name("splitwire-hotspot-check".into()).spawn(move || {
+            let gone = !catch_unwind(warp::installed).unwrap_or(true);
+            if gone || catch_unwind(|| warp::hotspot_still_needed(device.as_deref())).ok().flatten() == Some(false) {
+                crate::log!("WARP no longer needs its one-time hotspot setup{}", if gone { " (not installed)" } else { "" });
+                sh.save_hotspot(false, 0, None);
+            }
+        });
+    }
+
+    /// Right after the key step of a connect or search left WARP a working key: if the hotspot
+    /// card is up and the key now reads as a WireGuard one, the one-time setup is done. Shown at
+    /// once, not when the job ends (which can take minutes more). True if so.
+    fn key_ready(&self) -> bool {
+        if !lock(&self.settings).needs_hotspot {
+            return false;
+        }
+        // An unreadable key doesn't count: the flag stays until a later read says so.
+        if !catch_unwind(warp::key_is_wireguard).unwrap_or(false) {
+            return false;
+        }
+        crate::log!("WARP's one-time setup is done: its key works with WireGuard");
+        self.save_hotspot(false, 0, None);
+        // Stopped meanwhile: the key is done, but the user asked for WARP to stay off, so no
+        // "Done" card promising WARP turns on by itself, and nothing armed.
+        if self.warp_stop.load(Ordering::SeqCst) {
+            crate::log!("WARP job was stopped; not showing Done or turning WARP on by itself");
+            return false;
+        }
+        self.update(|m| {
+            m.state.warp.notice = Some(Notice::SetupDone);
+            m.arm_resume("the one-time setup is done");
+        });
+        true
+    }
+
+    /// The user was sent to a hotspot, Splitwire got WARP its WireGuard key there, and WireGuard
+    /// then didn't connect on the hotspot (one without IPv4, say). The key is what the usual
+    /// network needs, so it is kept and the setup counts as done: "Done", and WARP is turned on
+    /// again by itself back on the usual network.
+    fn setup_done_key_kept(&self) {
+        if lock(&self.settings).needs_hotspot {
+            self.save_hotspot(false, 0, None);
+        }
+        self.update(|m| {
+            m.state.warp.notice = Some(Notice::SetupDone);
+            m.state.warp.hotspot_trip = false; // "Done" says it all
+            m.sent_to_hotspot = false;
+            m.arm_resume("the one-time setup is done (WireGuard key kept)");
+        });
+    }
+
     /// "Get Cloudflare WARP": downloads Cloudflare's installer to Downloads, checks it is
-    /// Cloudflare's, runs it and waits for it to close, then looks for WARP again. If the
-    /// download fails (Cloudflare's sites may be blocked here), opens WARP's page instead. The
+    /// Cloudflare's, runs it and waits for it to close, then looks for WARP again. The
     /// installer asks for admin permission and WARP asks the user to accept its terms in its
-    /// own app: Splitwire does neither for them.
+    /// own app: Splitwire does neither for them. Nothing opens in the browser by itself.
     fn get_warp(self: &Arc<Self>) {
         if self.terminating() {
             return;
@@ -639,7 +1049,9 @@ impl Shared {
             }
             m.state.warp.get = GetWarp::Downloading;
             m.state.warp.get_mb = 0;
-            m.state.warp.message = None;
+            m.state.warp.problem = None;
+            m.state.warp.notice = None;
+            m.disarm_resume("getting WARP");
             true
         });
         if !started {
@@ -647,31 +1059,37 @@ impl Shared {
         }
         let sh = self.clone();
         let spawned = std::thread::Builder::new().name("splitwire-get-warp".into()).spawn(move || {
-            let outcome = catch_unwind(AssertUnwindSafe(|| sh.get_warp_job()))
-                .unwrap_or_else(|p| Err(GetWarpError::Download(format!("unexpected error: {}", panic_text(&*p)))));
+            // A panic is Splitwire's fault, not the network's: not shown as a blocked download.
+            let outcome = catch_unwind(AssertUnwindSafe(|| sh.get_warp_job())).unwrap_or_else(|p| {
+                crate::log!("error: getting WARP failed: {}", panic_text(&*p));
+                Err(GetWarpError::Install(warp::InstallError::Other(None)))
+            });
             if sh.terminating() {
                 return;
             }
-            let message = match outcome {
+            let problem = match outcome {
                 Ok(true) => None,
                 Ok(false) => {
                     crate::log!("WARP installer cancelled");
                     None
                 }
-                Err(GetWarpError::Download(why)) => {
-                    crate::log!("WARP download failed: {why}");
-                    crate::open_path(warp::PAGE_URL);
-                    Some(format!("Couldn't download WARP ({why}). Its page is open in your browser instead. If that doesn't load either, this network blocks Cloudflare: download WARP once on your phone's hotspot."))
+                Err(GetWarpError::Download { sign_in, detail }) => {
+                    crate::log!("WARP download failed: {detail}");
+                    Some(Problem::DownloadBlocked { sign_in, detail })
                 }
-                Err(GetWarpError::Install(why)) => {
-                    crate::log!("WARP installer: {why}");
-                    Some(format!("Cloudflare's installer didn't finish ({why}). Try again, or install WARP from one.one.one.one."))
+                Err(GetWarpError::Install(e)) => {
+                    crate::log!("WARP installer didn't finish: {e:?}");
+                    Some(Problem::InstallFailed { code: e.code() })
                 }
             };
             sh.update(|m| {
                 m.state.warp.get = GetWarp::Idle;
                 if !m.state.warp.installed {
-                    m.state.warp.message = message;
+                    if matches!(problem, Some(Problem::DownloadBlocked { .. })) {
+                        m.state.warp.hotspot_trip = true;
+                        m.sent_to_hotspot = true;
+                    }
+                    m.state.warp.problem = problem;
                 }
             });
             sh.refresh_installed();
@@ -705,10 +1123,12 @@ impl Shared {
                 }
             };
             let stop = || self.terminating();
-            warp::download_installer(&path, &mut progress, &stop).map_err(GetWarpError::Download)?;
+            warp::download_installer(&path, &mut progress, &stop)
+                .map_err(|detail| GetWarpError::Download { sign_in: false, detail })?;
             if let Err(why) = warp::check_installer(&path) {
                 let _ = std::fs::remove_file(&path);
-                return Err(GetWarpError::Download(why));
+                // Something came back, but not Cloudflare's installer: a sign-in or block page.
+                return Err(GetWarpError::Download { sign_in: why == warp::NOT_CLOUDFLARE, detail: why });
             }
         }
         // Installed another way meanwhile: msiexec would only offer to repair or remove it.
@@ -720,45 +1140,95 @@ impl Shared {
         warp::run_installer(&path).map_err(GetWarpError::Install)
     }
 
-    /// Runs a WARP action on its own thread with progress in `warp.busy`; one at a time.
-    /// `failed` is shown if it returns false (and wasn't stopped).
-    fn run_warp(self: &Arc<Self>, kind: WarpJob, start: &str, failed: &'static str, job: WarpJobFn) {
+    /// "Open the installer again" while Cloudflare's installer is open (it may be behind other
+    /// windows, or closed by mistake): opens the downloaded installer through the shell.
+    fn open_installer(&self) {
+        let path = warp::installer_path();
+        if lock(&self.model).state.warp.get == GetWarp::Installing && path.is_file() {
+            crate::log!("opening the WARP installer again");
+            crate::open_path(&path.to_string_lossy());
+        }
+    }
+
+    /// Runs a WARP action on its own thread, with its progress in `warp.activity`; one at a
+    /// time. `by`: who started it (`By`); a user's action also clears a notice still up. Its
+    /// failure becomes `warp.problem` unless it was stopped, the one-time setup finished during
+    /// it (that notice wins), or it was an automatic search after the setup with a try left.
+    fn run_warp(self: &Arc<Self>, kind: WarpJob, first: Step, by: By, job: WarpJobFn) {
         if self.terminating() {
             return;
         }
         let started = self.update(|m| {
-            if !m.state.warp.installed || m.state.warp.busy.is_some() {
+            if !m.state.warp.installed || m.state.warp.activity.is_some() {
                 return None;
             }
+            match by {
+                By::User => {
+                    m.disarm_resume("the user started a WARP action");
+                    m.state.warp.notice = None;
+                }
+                // Checked and counted here, with the job's start, so nothing can slip in between.
+                By::Resume if m.resume_left == 0 => return None,
+                By::Resume => {
+                    m.resume_left -= 1;
+                    crate::log!("WARP auto-resume: WARP isn't on; searching for an address (attempt {} of {RESUME_TRIES})",
+                        RESUME_TRIES - m.resume_left);
+                }
+                By::Splitwire => {}
+            }
             self.warp_stop.store(false, Ordering::SeqCst);
-            m.state.warp.busy = Some(start.to_string());
+            m.not_on_since = None;
+            m.user_off_since = None;
+            m.state.warp.activity = Some(Activity::new(first));
             m.state.warp.job = Some(kind);
-            m.state.warp.stopping = false;
-            m.state.warp.message = None;
-            Some(m.retarget_kick())
+            m.state.warp.problem = None;
+            // The user was sent to a hotspot: to download WARP, or for its setup (a NotSetUp
+            // refusal from Turn WARP on counts: its card sends the user there). Not
+            // `hotspot_trip`: a registration status seen by the poll sets that on any network.
+            let hotspot = m.sent_to_hotspot || m.state.warp.needs_hotspot;
+            Some((m.retarget_kick(), hotspot))
         });
-        let Some(kick) = started else { return };
+        let Some((kick, hotspot)) = started else { return };
         if kick {
             self.check();
         }
+        let resume = by == By::Resume;
         let sh = self.clone();
         let spawned = std::thread::Builder::new().name("splitwire-warp".into()).spawn(move || {
-            let progress_to = sh.clone();
-            let mut progress = move |text: String| {
-                progress_to.update(|m| {
-                    if !m.state.warp.stopping {
-                        m.state.warp.busy = Some(text);
+            let mut setup_done = false;
+            let result = {
+                let to = sh.clone();
+                let done = &mut setup_done;
+                let mut emit = move |e: Event| match e {
+                    Event::Step(step) => to.update(|m| {
+                        // Stopping stays until the job ends.
+                        let stopping = matches!(m.state.warp.activity, Some(a) if a.step == Step::Stopping);
+                        let same = matches!(m.state.warp.activity, Some(a) if a.step == step);
+                        if !stopping && !same {
+                            m.state.warp.activity = Some(Activity::new(step));
+                        }
+                    }),
+                    Event::KeyReady => {
+                        if to.key_ready() {
+                            *done = true;
+                        }
                     }
-                })
-            };
-            let stop_on = sh.clone();
-            let stop = move || stop_on.warp_stop.load(Ordering::SeqCst) || stop_on.terminating();
-            let ok = match catch_unwind(AssertUnwindSafe(|| job(&mut progress, &stop))) {
-                Ok(ok) => ok,
-                Err(p) => {
+                    Event::SetupDone => {
+                        to.setup_done_key_kept();
+                        *done = true;
+                    }
+                };
+                let stop_on = sh.clone();
+                let stop = move || stop_on.warp_stop.load(Ordering::SeqCst) || stop_on.terminating();
+                let mut cx = Ctx { emit: &mut emit, stop: &stop, hotspot };
+                catch_unwind(AssertUnwindSafe(|| job(&mut cx))).unwrap_or_else(|p| {
                     crate::log!("error: WARP action failed: {}", panic_text(&*p));
-                    false
-                }
+                    Err(Fail::Problem(match kind {
+                        WarpJob::Disconnect => Problem::DisconnectFailed,
+                        WarpJob::Setup => Problem::ReconnectFailed,
+                        _ => Problem::Refused { detail: Some(format!("internal error: {}", panic_text(&*p))) },
+                    }))
+                })
             };
             let stopped = sh.warp_stop.swap(false, Ordering::SeqCst);
             if stopped {
@@ -767,20 +1237,99 @@ impl Shared {
                 crate::log!("WARP {} stopped; {}", if kind == WarpJob::Find { "endpoint search" } else { "connect" },
                     if off { "disconnected" } else { "it did not confirm the disconnect" });
             }
+            // The one-time hotspot setup: needed now (the key step failed on this network), or
+            // no longer (the key reads as a WireGuard one, the protocol was reset, or WARP has
+            // a new registration).
+            let (needs, failures, device) = {
+                let s = lock(&sh.settings);
+                (s.needs_hotspot, s.needs_hotspot_failures, s.hotspot_device.clone())
+            };
+            match &result {
+                Err(Fail::NoKey(why)) if !stopped => {
+                    crate::log!("WARP needs its one-time setup on another network (a phone's hotspot): {why}");
+                    let id = catch_unwind(warp::device_id).ok().flatten().or(device);
+                    sh.save_hotspot(true, if needs { failures.saturating_add(1) } else { 1 }, id);
+                    let why = why.clone();
+                    sh.update(|m| m.state.warp.hotspot_detail = Some(why));
+                }
+                _ if needs && !setup_done && catch_unwind(|| warp::hotspot_still_needed(device.as_deref())).ok().flatten() == Some(false) => {
+                    crate::log!("WARP no longer needs its one-time hotspot setup");
+                    sh.save_hotspot(false, 0, None);
+                    // Fixed by this job (the automatic setup, say) rather than reset by the user:
+                    // the card turns into "Done", as after the key step (not after a Stop or
+                    // turning WARP off).
+                    if catch_unwind(warp::key_is_wireguard).unwrap_or(false) {
+                        setup_done = sh.update(|m| m.setup_done_at_job_end(kind, stopped));
+                    }
+                }
+                _ => {}
+            }
             // A fresh read, so the check path isn't decided on a status from before the action.
             let status = catch_unwind(warp::status).ok().flatten();
             let (kick, late_stop) = sh.update(|m| {
-                // The switch went off after the stop flag was read: disconnect next.
-                let late_stop = !stopped && m.state.warp.stopping;
-                m.state.warp.busy = None;
+                // Stop was clicked after the stop flag was read: disconnect next.
+                let late_stop = !stopped && matches!(m.state.warp.activity, Some(a) if a.step == Step::Stopping);
+                m.state.warp.activity = None;
                 m.state.warp.job = None;
-                m.state.warp.stopping = false;
                 m.state.warp.status = status;
                 m.state.warp.loaded = true;
-                let not_wireguard = warp::take_not_wireguard();
-                let refusal = warp::take_refusal().or(not_wireguard);
-                if !ok && !stopped && !late_stop {
-                    m.state.warp.message = Some(refusal.unwrap_or_else(|| failed.to_string()));
+                m.not_on_since = None;
+                m.user_off_since = None;
+                let connected = m.state.warp.status.as_deref() == Some("Connected");
+                match result {
+                    Ok(()) if connected && kind != WarpJob::Disconnect && !late_stop => {
+                        m.warp_came_on();
+                        if resume {
+                            // Back to the usual cards: "WARP is on".
+                            m.disarm_resume("the automatic search worked; WARP is on");
+                            m.state.warp.notice = None;
+                        }
+                    }
+                    Err(Fail::Problem(mut problem)) if !stopped && !late_stop => {
+                        if let Problem::NoAddress { in_a_row, .. } = &mut problem {
+                            m.no_address_in_a_row += 1;
+                            *in_a_row = m.no_address_in_a_row;
+                        }
+                        if matches!(problem, Problem::NotSetUp { .. }) {
+                            // Its card sends the user to the hotspot (where a fresh WARP can
+                            // finish its setup), so this is a trip there, for the key too.
+                            m.state.warp.hotspot_trip = true;
+                            m.sent_to_hotspot = true;
+                        }
+                        if setup_done {
+                            // "Done. WARP is set up." already told the user to go back to their
+                            // Wi-Fi: a failure on the hotspot after it isn't theirs to fix.
+                            crate::log!("WARP action failed after the one-time setup was done (not shown): {problem:?}");
+                        } else if resume && m.resume_left > 0 {
+                            // The network may still be coming up (or wants a sign-in): again later.
+                            crate::log!("WARP auto-resume: the search didn't work (not shown; trying again later): {problem:?}");
+                        } else {
+                            if resume {
+                                // The notice gives way to the problem card (with Try again).
+                                m.disarm_resume(&format!("the automatic searches didn't work: {problem:?}"));
+                                m.state.warp.notice = None;
+                            }
+                            m.state.warp.problem = Some(problem);
+                        }
+                    }
+                    Err(Fail::NoKey(_)) if resume && !stopped => {
+                        // The hotspot card comes back (it is true again).
+                        m.disarm_resume("WARP needs its one-time hotspot setup again");
+                        m.state.warp.notice = None;
+                    }
+                    _ => {}
+                }
+                if resume && !connected && m.resume_left == 0 && m.state.warp.notice.is_some() {
+                    // Nothing more will turn it on by itself: the notice no longer holds.
+                    m.disarm_resume("no automatic searches left");
+                    m.state.warp.notice = None;
+                }
+                // Splitwire's own job left WARP off after the setup: a Disconnected now is ours,
+                // so the automatic search may turn WARP on (back on the usual network).
+                if m.resume_left > 0 && !connected && !stopped && !late_stop && kind != WarpJob::Disconnect {
+                    m.off_by_us = true;
+                    crate::log!("WARP auto-resume: WARP is left {} after a job of Splitwire's",
+                        m.state.warp.status.as_deref().unwrap_or("not answering"));
                 }
                 (m.retarget_kick(), late_stop)
             });
@@ -788,14 +1337,14 @@ impl Shared {
                 sh.check();
             }
             if late_stop {
-                sh.run_warp(WarpJob::Disconnect, "Disconnecting…", WARP_DISCONNECT_FAILED, warp_disconnect_job);
+                sh.run_warp(WarpJob::Disconnect, Step::TurningOff, By::Splitwire, warp_disconnect_job);
             } else {
                 sh.refresh_warp(true);
             }
         });
         if spawned.is_err() {
             let kick = self.update(|m| {
-                m.state.warp.busy = None;
+                m.state.warp.activity = None;
                 m.state.warp.job = None;
                 m.retarget_kick()
             });
@@ -805,19 +1354,51 @@ impl Shared {
         }
     }
 
-    /// The switch went off: stops a connect/search in progress, else disconnects.
-    fn warp_off(self: &Arc<Self>) {
-        let stopping = self.update(|m| match m.state.warp.job {
-            Some(WarpJob::Connect | WarpJob::Find) => {
+    /// The status poll found WARP still not on after the one-time hotspot setup
+    /// (`Model::resume_tick`): search for an address, as "Try other addresses" does, unless this
+    /// PC has no way to WARP's IPv4 addresses yet (still on a hotspot without IPv4, or between
+    /// networks); then the next poll looks again.
+    fn resume(self: &Arc<Self>) {
+        let route = catch_unwind(warp::ipv4_route).unwrap_or(true);
+        let first_miss = {
+            let mut m = lock(&self.model);
+            let first = !route && !m.resume_no_route;
+            m.resume_no_route = !route;
+            first
+        };
+        if !route {
+            if first_miss {
+                crate::log!("WARP auto-resume: no IPv4 route yet; waiting");
+            }
+            return;
+        }
+        self.run_warp(WarpJob::Find, Step::trying(0, search_size()), By::Resume, warp_find_job);
+    }
+
+    /// Stop (the panel's link, the tray's "Stop connecting"): stops a connect or search while it
+    /// tries addresses; WARP ends off. Never while WARP's setup is being changed. True if so.
+    /// The user gave up: nothing turns WARP on by itself afterwards, and a notice saying it
+    /// would goes.
+    fn warp_stop_now(&self) -> bool {
+        self.update(|m| match m.state.warp.activity {
+            Some(a) if a.step.stoppable() && matches!(m.state.warp.job, Some(WarpJob::Connect | WarpJob::Find)) => {
                 self.warp_stop.store(true, Ordering::SeqCst);
-                m.state.warp.busy = Some("Stopping…".to_string());
-                m.state.warp.stopping = true;
+                m.state.warp.activity = Some(Activity::new(Step::Stopping));
+                m.disarm_resume("the user clicked Stop");
+                m.state.warp.notice = None;
                 true
             }
             _ => false,
-        });
-        if !stopping {
-            self.run_warp(WarpJob::Disconnect, "Disconnecting…", WARP_DISCONNECT_FAILED, warp_disconnect_job);
+        })
+    }
+
+    /// Turn WARP off. While a job runs the switch is locked, so this only comes from an older
+    /// UI or a script: it stops the job if Stop could, else waits for it.
+    fn warp_off(self: &Arc<Self>) {
+        if lock(&self.model).state.warp.job.is_some() {
+            self.warp_stop_now();
+        } else {
+            self.run_warp(WarpJob::Disconnect, Step::TurningOff, By::User, warp_disconnect_job);
         }
     }
 
@@ -860,116 +1441,203 @@ impl Shared {
 }
 
 enum GetWarpError {
-    /// Downloading (or checking) the installer failed.
-    Download(String),
+    /// Downloading the installer failed; `sign_in`: what came back isn't Cloudflare's
+    /// installer (a sign-in or block page).
+    Download { sign_in: bool, detail: String },
     /// The installer ran but didn't finish.
-    Install(String),
+    Install(warp::InstallError),
 }
 
-/// A WARP action: (progress text, stop asked) -> success.
-type WarpJobFn = fn(&mut dyn FnMut(String), &dyn Fn() -> bool) -> bool;
+/// What a WARP job tells the controller while it runs.
+enum Event {
+    Step(Step),
+    /// The key step before connecting left WARP a key that works (or nothing needed doing).
+    KeyReady,
+    /// The setup re-key on a hotspot trip kept WARP's new WireGuard key although WireGuard didn't
+    /// connect there (`rekey_if_fresh`): the one-time setup is done.
+    SetupDone,
+}
+
+/// A WARP job's view of the controller: progress out, Stop in.
+struct Ctx<'a> {
+    emit: &'a mut dyn FnMut(Event),
+    stop: &'a dyn Fn() -> bool,
+    /// The user was sent to a hotspot (to download WARP, or for its one-time setup) when the
+    /// job started.
+    hotspot: bool,
+}
+
+impl Ctx<'_> {
+    fn step(&mut self, step: Step) {
+        (self.emit)(Event::Step(step));
+    }
+
+    fn stopped(&self) -> bool {
+        (self.stop)()
+    }
+
+    /// WARP set to WireGuard needs a WireGuard key (`warp::ensure_wireguard_key`). Err: the key
+    /// is still a MASQUE one (why, for "Technical details").
+    fn key_step(&mut self) -> Result<(), String> {
+        let emit = &mut *self.emit;
+        match warp::ensure_wireguard_key(&mut || emit(Event::Step(Step::FinishingSetup))) {
+            KeyStep::Failed(why) => Err(why),
+            KeyStep::NotNeeded | KeyStep::Rekeyed => {
+                (self.emit)(Event::KeyReady);
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Why a WARP job ended without WARP doing what was asked.
+enum Fail {
+    Problem(Problem),
+    /// WARP's key only works with MASQUE and getting a new one failed: the one-time hotspot
+    /// setup (not a `Problem`: the card follows the saved flag).
+    NoKey(String),
+    /// Stop was clicked (or Splitwire is quitting).
+    Stopped,
+}
+
+/// A WARP action, on its own thread.
+type WarpJobFn = fn(&mut Ctx<'_>) -> Result<(), Fail>;
+
+/// WARP refused to connect: its setup isn't done, or something else (its words go under
+/// "Technical details").
+fn refused(why: String) -> Fail {
+    Fail::Problem(if warp::refusal_needs_setup(&why) {
+        Problem::NotSetUp { detail: why }
+    } else {
+        Problem::Refused { detail: Some(why) }
+    })
+}
 
 /// WARP: connect as it is set up (with the saved endpoint override if there is one, else on
-/// WARP's own addresses); if that doesn't connect within 14 s, search for a working endpoint.
-/// Trying WARP's own addresses first means an open network never gets the override.
-fn warp_connect_job(progress: &mut dyn FnMut(String), stop: &dyn Fn() -> bool) -> bool {
+/// WARP's own addresses); if that doesn't connect within `warp::TRY_SECONDS`, search for a
+/// working endpoint. Trying WARP's own addresses first means an open network never gets the
+/// override.
+fn warp_connect_job(cx: &mut Ctx<'_>) -> Result<(), Fail> {
     // Set to WireGuard (by an earlier search) with a MASQUE key, WARP dials MASQUE and can't get
     // through where the search found WireGuard was needed. Re-key now: on a network that reaches
     // Cloudflare (a hotspot) this succeeds, even though there the plain connect below would work
     // over MASQUE and no search would run. A WARP still on MASQUE is left as it is.
-    let mut no_key = false;
+    let mut no_key = None;
     if warp::protocol_is_wireguard() {
-        no_key = warp::ensure_wireguard_key(progress).is_err();
-        if stop() {
-            return false;
+        no_key = cx.key_step().err();
+        if cx.stopped() {
+            return Err(Fail::Stopped);
         }
-        progress("Connecting…".to_string());
     }
     let saved = warp::endpoint_override();
-    if !warp::connect() {
-        return false; // WARP refused; run_warp shows its words
-    }
+    cx.step(Step::connecting(saved.is_some()));
+    warp::connect().map_err(refused)?;
     let started = std::time::Instant::now();
-    if warp::wait_connected(14, stop) {
+    if warp::wait_connected(warp::TRY_SECONDS, cx.stop) {
         crate::log!("WARP connected {} after {:.1} s",
             if saved.is_some() { "with the saved endpoint" } else { "on its own addresses" }, started.elapsed().as_secs_f32());
-        return rekey_if_fresh(progress, stop);
+        return rekey_if_fresh(cx);
     }
-    if stop() {
-        return false;
+    if cx.stopped() {
+        return Err(Fail::Stopped);
     }
-    if no_key {
-        // Without a WireGuard key every endpoint fails the same way; run_warp shows why.
+    if let Some(why) = no_key {
+        // Without a WireGuard key every endpoint fails the same way.
         crate::log!("WARP did not connect and has no WireGuard key; not searching");
         warp::disconnect_and_wait(5); // not left dialing MASQUE at addresses that don't answer
-        return false;
+        return Err(Fail::NoKey(why));
     }
     crate::log!("WARP did not connect {}; searching (last status: {})",
         if saved.is_some() { "with the saved endpoint" } else { "on its own addresses" }, warp::status_detail());
-    warp_search(progress, stop)
+    warp_search(cx)
 }
 
 /// WARP connected (seen by the status poll, for example right after WARP's own setup).
-fn warp_setup_key_job(progress: &mut dyn FnMut(String), stop: &dyn Fn() -> bool) -> bool {
-    rekey_if_fresh(progress, stop)
+fn warp_setup_key_job(cx: &mut Ctx<'_>) -> Result<(), Fail> {
+    rekey_if_fresh(cx)
 }
 
 /// WARP has just connected, so Cloudflare is reachable: if it's a free WARP on Cloudflare's
 /// default protocol with a MASQUE key, get it a WireGuard key now (`warp::setup_rekey`) and
 /// connect again. Saves a second trip to a hotspot later on a network that only lets WireGuard
-/// through. If WireGuard then doesn't connect here, puts MASQUE back. True if WARP ends connected.
-fn rekey_if_fresh(progress: &mut dyn FnMut(String), stop: &dyn Fn() -> bool) -> bool {
-    if stop() {
-        return false;
+/// through. If WireGuard then doesn't connect here, puts MASQUE back, unless the user was sent
+/// to a hotspot for this: then the WireGuard key is kept (it is what their usual network needs)
+/// and the setup counts as done. Ok if WARP ends connected.
+fn rekey_if_fresh(cx: &mut Ctx<'_>) -> Result<(), Fail> {
+    if cx.stopped() {
+        return Err(Fail::Stopped);
     }
-    let Some(id) = warp::setup_rekey_needed() else { return true };
-    let rekeyed_from = warp::setup_rekey(&id, progress);
-    if stop() {
-        return false;
+    let Some(id) = warp::setup_rekey_needed() else { return Ok(()) };
+    let rekeyed_from = {
+        let emit = &mut *cx.emit;
+        warp::setup_rekey(&id, &mut || emit(Event::Step(Step::FinishingSetup)))
+    };
+    if cx.stopped() {
+        return Err(Fail::Stopped);
     }
     if warp::status().as_deref() == Some("Connected") {
-        return true; // nothing was done after all
+        return Ok(()); // nothing was done after all
     }
-    warp::set_job_message(WARP_RECONNECT_FAILED);
-    progress("Reconnecting…".to_string());
-    if !warp::connect() {
-        return false;
-    }
-    if warp::wait_connected(30, stop) {
+    cx.step(Step::Reconnecting);
+    warp::connect().map_err(refused)?;
+    if warp::wait_connected(30, cx.stop) {
         crate::log!("WARP connected again {}", if rekeyed_from.is_some() { "over WireGuard" } else { "as before" });
-        return true;
+        return Ok(());
     }
-    let Some(before) = rekeyed_from else { return false };
-    if stop() {
-        return false;
+    let Some(before) = rekeyed_from else { return Err(Fail::Problem(Problem::ReconnectFailed)) };
+    if cx.stopped() {
+        return Err(Fail::Stopped);
+    }
+    if cx.hotspot {
+        // A hotspot without IPv4, say. Going back to MASQUE would undo the very step the trip
+        // was for; back on the usual network, Splitwire turns WARP on by itself.
+        crate::log!("WARP did not connect over WireGuard here; keeping its WireGuard key (the user was sent to a hotspot for it)");
+        warp::disconnect_and_wait(5); // not left dialing here
+        (cx.emit)(Event::SetupDone);
+        return Err(Fail::Problem(Problem::ReconnectFailed));
     }
     // No endpoint search here: Splitwire started this, not the user, and on this network MASQUE
     // works, so put that back rather than spend minutes.
-    progress("Going back to MASQUE…".to_string());
+    crate::log!("WARP did not connect over WireGuard here; going back to MASQUE");
+    cx.step(Step::RestoringSettings);
     warp::undo_setup_rekey(&before);
-    warp::set_job_message(WARP_RECONNECT_FAILED);
-    if !warp::connect() {
-        return false;
+    warp::connect().map_err(refused)?;
+    if warp::wait_connected(30, cx.stop) {
+        Ok(())
+    } else {
+        Err(Fail::Problem(Problem::ReconnectFailed))
     }
-    warp::wait_connected(30, stop)
 }
 
-fn warp_find_job(progress: &mut dyn FnMut(String), stop: &dyn Fn() -> bool) -> bool {
-    warp_search(progress, stop)
+fn warp_find_job(cx: &mut Ctx<'_>) -> Result<(), Fail> {
+    warp_search(cx)
 }
 
 /// Disconnects and waits until WARP says so (asks twice).
-fn warp_disconnect_job(_progress: &mut dyn FnMut(String), _stop: &dyn Fn() -> bool) -> bool {
-    warp::disconnect_and_wait(5)
+fn warp_disconnect_job(_cx: &mut Ctx<'_>) -> Result<(), Fail> {
+    if warp::disconnect_and_wait(5) {
+        Ok(())
+    } else {
+        Err(Fail::Problem(Problem::DisconnectFailed))
+    }
 }
 
-fn warp_search(progress: &mut dyn FnMut(String), stop: &dyn Fn() -> bool) -> bool {
+fn warp_search(cx: &mut Ctx<'_>) -> Result<(), Fail> {
     // The search uses WireGuard: without a WireGuard key no endpoint can work.
-    if warp::ensure_wireguard_key(progress).is_err() || stop() {
-        return false;
+    cx.key_step().map_err(Fail::NoKey)?;
+    if cx.stopped() {
+        return Err(Fail::Stopped);
     }
-    let n = warp::candidates().len().min(16);
-    warp::find_endpoint(n, &mut |i, ep| progress(format!("Trying {ep} ({i} of {n})…")), stop).is_some()
+    let n = search_size();
+    let stop = cx.stop;
+    let emit = &mut *cx.emit;
+    match warp::find_endpoint(n, &mut |i| emit(Event::Step(Step::trying(i, n))), stop) {
+        Ok(_) => Ok(()),
+        Err(SearchEnd::Stopped) => Err(Fail::Stopped),
+        Err(SearchEnd::Refused(why)) => Err(refused(why)),
+        Err(SearchEnd::DialsMasque(version)) => Err(Fail::Problem(Problem::KeepsOtherSetting { version })),
+        Err(SearchEnd::NoneWorked(tried)) => Err(Fail::Problem(Problem::NoAddress { tried, in_a_row: 0 })),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1294,6 +1962,9 @@ impl Worker {
     fn fail(&mut self, msg: &str) {
         crate::log!("error: {msg}");
         self.shutdown_bypass();
+        // ciadpi.exe gone, or Windows wouldn't start it: usually an antivirus.
+        let blocked = !self.sh.ciadpi.is_file() || msg.starts_with("could not start ciadpi");
+        self.sh.update(|m| m.state.ciadpi_blocked = blocked);
         self.publish(Phase::Failed(msg.to_string()), None, false);
     }
 
@@ -1429,7 +2100,16 @@ impl Controller {
             last_check: None,
             checking: false,
             note: None,
-            warp: WarpState { installed, loaded: !installed, ..WarpState::default() },
+            ciadpi_blocked: false,
+            warp: WarpState {
+                installed,
+                loaded: !installed,
+                needs_hotspot: settings.needs_hotspot,
+                needs_hotspot_failures: settings.needs_hotspot_failures,
+                connect_s: connect_seconds(search_size()),
+                search_s: seconds_left(0, search_size()),
+                ..WarpState::default()
+            },
             flags: settings.flags.clone(),
             default_flags: DEFAULT_FLAGS.to_string(),
             sites: settings.sites.clone(),
@@ -1453,6 +2133,14 @@ impl Controller {
                 warp_refreshing: false,
                 warp_refresh_again: false,
                 route: None,
+                no_address_in_a_row: 0,
+                resume_left: 0,
+                off_by_us: false,
+                not_on_since: None,
+                user_off_since: None,
+                armed_at: None,
+                resume_no_route: false,
+                sent_to_hotspot: false,
             }),
             settings: Mutex::new(settings),
             pac,
@@ -1486,6 +2174,7 @@ impl Controller {
         let _ = std::thread::Builder::new().name("splitwire-timer".into()).spawn(move || ticker.ticker());
         sh.refresh_login();
         sh.refresh_warp(true);
+        sh.recheck_hotspot();
         sh.notify();
 
         Controller { sh, worker: Mutex::new(handle), shutdown_done: Mutex::new(false) }
@@ -1537,10 +2226,18 @@ impl Controller {
                 sh.update(|m| m.state.only_routed = on);
                 sh.enqueue(Job::ApplyRouting);
             }
-            Command::WarpConnect => sh.run_warp(WarpJob::Connect, "Connecting…", WARP_SEARCH_FAILED, warp_connect_job),
+            Command::WarpConnect => {
+                let saved = lock(&sh.model).state.warp.endpoint.is_some();
+                sh.run_warp(WarpJob::Connect, Step::connecting(saved), By::User, warp_connect_job);
+            }
             Command::WarpDisconnect => sh.warp_off(),
-            Command::WarpFind => sh.run_warp(WarpJob::Find, "Finding an endpoint…", WARP_SEARCH_FAILED, warp_find_job),
+            Command::WarpStop => {
+                sh.warp_stop_now();
+            }
+            Command::WarpFind => sh.run_warp(WarpJob::Find, Step::trying(0, search_size()), By::User, warp_find_job),
             Command::GetWarp => sh.get_warp(),
+            Command::OpenInstaller => sh.open_installer(),
+            Command::DismissNotice => sh.update(|m| m.state.warp.notice = None),
             Command::SetLogin(on) => sh.set_login(on),
             Command::PanelVisible(visible) => {
                 sh.panel_visible.store(visible, Ordering::SeqCst);
@@ -1580,7 +2277,7 @@ impl Controller {
         // an endpoint that doesn't answer and stuck at "Connecting": leave it disconnected
         // unless it got through. A connection that is up stays up (WARP is its own app, with
         // its own tray icon).
-        if matches!(warp_job, Some(WarpJob::Connect | WarpJob::Find))
+        if matches!(warp_job, Some(WarpJob::Connect | WarpJob::Find | WarpJob::Setup))
             && catch_unwind(warp::status).ok().flatten().as_deref() != Some("Connected")
         {
             crate::log!("quitting during a WARP connect: disconnecting WARP");
@@ -1617,7 +2314,7 @@ mod tests {
 
     #[test]
     fn routing_only_when_asked() {
-        let mut s = Settings { flags: String::new(), sites: vec![], routed: vec!["a.com".into()], only_routed: false, want_on: false };
+        let mut s = Settings { flags: String::new(), sites: vec![], routed: vec!["a.com".into()], ..Settings::default() };
         assert!(routing(&s).is_empty());
         s.only_routed = true;
         assert_eq!(routing(&s), vec!["a.com".to_string()]);
@@ -1636,6 +2333,7 @@ mod tests {
             last_check: None,
             checking: false,
             note: None,
+            ciadpi_blocked: false,
             warp: WarpState {
                 installed: true,
                 loaded: true,
@@ -1667,9 +2365,9 @@ mod tests {
         assert_eq!(route_of(&s), None);
         s.warp.status = Some("Connected".into());
         assert_eq!(route_of(&s), Some(Route::Warp));
-        s.warp.busy = Some("Trying 188.114.97.1:854 (1 of 16)…".into());
+        s.warp.activity = Some(Activity::new(Step::trying(1, 16)));
         assert_eq!(route_of(&s), None, "a search connects and disconnects as it goes");
-        s.warp.busy = None;
+        s.warp.activity = None;
         s.warp.full_tunnel = false;
         assert_eq!(route_of(&s), None, "DNS-only or proxy mode: a direct check would go out unprotected");
         s.warp.full_tunnel = true;
@@ -1691,7 +2389,7 @@ mod tests {
     /// A path change drops the old results and bumps the session; no change keeps them.
     #[test]
     fn retarget_drops_results_on_a_new_path() {
-        let mut m = Model { state: test_state(), session: 0, pending: 0, warp_refreshing: false, warp_refresh_again: false, route: None };
+        let mut m = test_model();
         assert!(!m.retarget());
         m.state.warp.status = Some("Connected".into());
         assert!(m.retarget_kick());
@@ -1712,6 +2410,268 @@ mod tests {
         assert_eq!(m.state.check_path, None);
         assert_eq!(serde_json::to_string(&CheckPath::Warp).unwrap(), r#""warp""#);
         assert_eq!(serde_json::to_string(&WarpJob::Find).unwrap(), r#""find""#);
+    }
+
+    fn test_model() -> Model {
+        Model {
+            state: test_state(),
+            session: 0,
+            pending: 0,
+            warp_refreshing: false,
+            warp_refresh_again: false,
+            route: None,
+            no_address_in_a_row: 0,
+            resume_left: 0,
+            off_by_us: false,
+            not_on_since: None,
+            user_off_since: None,
+            armed_at: None,
+            resume_no_route: false,
+            sent_to_hotspot: false,
+        }
+    }
+
+    /// The panel's time estimates come from the same constants as the waits: 18 s per try plus
+    /// 4 s of overhead, 16 addresses. Address 3 of 16 leaves 14 tries: 308 s, "up to 6 minutes
+    /// left"; the whole search 352 s, "up to 6 minutes"; a connect 374 s, "up to 7 minutes".
+    #[test]
+    fn time_estimates() {
+        assert_eq!(search_size(), 16);
+        assert_eq!(warp::TRY_SECONDS, 18);
+        assert_eq!(per_try_seconds(), 22);
+        assert_eq!(seconds_left(3, 16), 308);
+        assert_eq!(seconds_left(3, 16).div_ceil(60), 6);
+        assert_eq!(seconds_left(16, 16), 22);
+        assert_eq!(seconds_left(0, 16), 352, "before the first try: the whole search");
+        assert_eq!(seconds_left(0, 16).div_ceil(60), 6);
+        assert_eq!(seconds_left(1, 16), 352);
+        assert_eq!(connect_seconds(16), 374);
+        assert_eq!(connect_seconds(16).div_ceil(60), 7);
+        assert_eq!(Step::trying(3, 16), Step::Trying { i: 3, n: 16, left_s: 308 });
+        assert!(Step::connecting(false).stoppable() && Step::trying(2, 16).stoppable());
+        for s in [Step::FinishingSetup, Step::Reconnecting, Step::RestoringSettings, Step::TurningOff, Step::Stopping] {
+            assert!(!s.stoppable(), "{s:?}");
+        }
+    }
+
+    /// The JSON the panel reads.
+    #[test]
+    fn warp_json() {
+        let a = Activity { step: Step::trying(3, 16), started_ms: 5 };
+        assert_eq!(serde_json::to_string(&a).unwrap(), r#"{"kind":"trying","i":3,"n":16,"left_s":308,"started_ms":5}"#);
+        let a = Activity { step: Step::FinishingSetup, started_ms: 5 };
+        assert_eq!(serde_json::to_string(&a).unwrap(), r#"{"kind":"finishing_setup","started_ms":5}"#);
+        let a = Activity { step: Step::Connecting { saved: true, max_s: 374 }, started_ms: 1 };
+        assert_eq!(serde_json::to_string(&a).unwrap(), r#"{"kind":"connecting","saved":true,"max_s":374,"started_ms":1}"#);
+        assert_eq!(serde_json::to_string(&Problem::NoAddress { tried: 16, in_a_row: 2 }).unwrap(), r#"{"kind":"no_address","tried":16,"in_a_row":2}"#);
+        assert_eq!(serde_json::to_string(&Problem::ReconnectFailed).unwrap(), r#"{"kind":"reconnect_failed"}"#);
+        assert_eq!(serde_json::to_string(&Problem::DownloadBlocked { sign_in: true, detail: "x".into() }).unwrap(),
+            r#"{"kind":"download_blocked","sign_in":true,"detail":"x"}"#);
+        assert_eq!(serde_json::to_string(&Problem::KeepsOtherSetting { version: None }).unwrap(), r#"{"kind":"keeps_other_setting","version":null}"#);
+        assert_eq!(serde_json::to_string(&Notice::SetupDone).unwrap(), r#""setup_done""#);
+        assert_eq!(serde_json::to_string(&Notice::OnAfterHotspot).unwrap(), r#""on_after_hotspot""#);
+        assert_eq!(serde_json::to_string(&WarpJob::Setup).unwrap(), r#""setup""#);
+    }
+
+    /// WARP connected by any route: the problem goes, the no-address count restarts, and after
+    /// a trip to a hotspot the panel says the user can go back (once), unless "Done" is up.
+    #[test]
+    fn warp_came_on_clears_and_notices() {
+        let mut m = test_model();
+        m.no_address_in_a_row = 3;
+        m.state.warp.problem = Some(Problem::NoAddress { tried: 16, in_a_row: 3 });
+        m.warp_came_on();
+        assert_eq!((m.no_address_in_a_row, m.state.warp.problem.clone(), m.state.warp.notice), (0, None, None));
+        assert_eq!(m.resume_left, 0, "not armed without a hotspot trip");
+        m.state.warp.hotspot_trip = true;
+        m.sent_to_hotspot = true;
+        m.warp_came_on();
+        assert_eq!((m.state.warp.hotspot_trip, m.state.warp.notice), (false, Some(Notice::OnAfterHotspot)));
+        assert!(!m.sent_to_hotspot, "the trip is over");
+        assert_eq!(m.resume_left, RESUME_TRIES, "\"WARP is on\" after a hotspot trip arms the automatic search");
+        m.disarm_resume("test");
+        m.state.warp.notice = Some(Notice::SetupDone);
+        m.state.warp.hotspot_trip = true;
+        m.warp_came_on();
+        assert_eq!((m.state.warp.hotspot_trip, m.state.warp.notice), (false, Some(Notice::SetupDone)));
+        assert_eq!(m.resume_left, 0, "only when the notice is posted");
+    }
+
+    /// After the hotspot setup: an automatic search starts once WARP has read Connecting (or
+    /// Disconnected by a job of ours) for 30 s with nothing of ours running. Never for a plain
+    /// Disconnected, a missing status, or while connected, busy or not armed.
+    #[test]
+    fn resume_fires_only_when_due() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut m = test_model();
+        m.state.warp.status = Some("Connecting".into());
+        assert!(!m.resume_tick(at(0)) && !m.resume_tick(at(60)), "not armed");
+        assert_eq!(m.not_on_since, None);
+
+        m.arm_resume("test");
+        m.state.warp.status = Some("Connected".into());
+        assert!(!m.resume_tick(at(0)) && !m.resume_tick(at(100)), "connected (on the hotspot)");
+        assert_eq!(m.resume_left, RESUME_TRIES, "Connected doesn't disarm");
+
+        // Back on the usual network: WARP redials and sits at Connecting.
+        m.state.warp.status = Some("Connecting".into());
+        assert!(!m.resume_tick(at(100)));
+        assert!(!m.resume_tick(at(129)));
+        assert!(m.resume_tick(at(130)));
+        // A blip of Connected restarts the 30 s.
+        m.state.warp.status = Some("Connected".into());
+        assert!(!m.resume_tick(at(131)));
+        m.state.warp.status = Some("Connecting".into());
+        assert!(!m.resume_tick(at(132)) && !m.resume_tick(at(161)) && m.resume_tick(at(162)));
+
+        // Busy: a job of ours, or getting WARP.
+        m.not_on_since = None;
+        m.state.warp.activity = Some(Activity::new(Step::trying(1, 16)));
+        assert!(!m.resume_tick(at(200)) && !m.resume_tick(at(300)));
+        m.state.warp.activity = None;
+        m.state.warp.get = GetWarp::Downloading;
+        assert!(!m.resume_tick(at(300)) && !m.resume_tick(at(400)));
+        m.state.warp.get = GetWarp::Idle;
+
+        // A plain Disconnected (the user, or WARP's app) never; one of ours does.
+        let mut m = test_model();
+        m.arm_resume("test");
+        m.state.warp.status = Some("Disconnected".into());
+        assert!(!m.resume_tick(at(0)) && !m.resume_tick(at(29)));
+        assert_eq!(m.resume_left, RESUME_TRIES, "under 30 s: still armed");
+        m.off_by_us = true;
+        assert!(m.resume_tick(at(30)));
+        assert!(m.user_off_since.is_none(), "ours: not the user's");
+        // A lagging Connecting read between ours and Disconnected keeps it ours.
+        m.state.warp.status = Some("Connecting".into());
+        assert!(m.resume_tick(at(31)));
+        m.state.warp.status = Some("Disconnected".into());
+        assert!(m.off_by_us && m.resume_tick(at(100)));
+        assert_eq!(m.resume_left, RESUME_TRIES, "a Disconnected of ours never disarms");
+        // Connected while a job of ours runs: still ours.
+        m.state.warp.status = Some("Connected".into());
+        m.state.warp.activity = Some(Activity::new(Step::trying(1, 16)));
+        assert!(!m.resume_tick(at(104)) && m.off_by_us);
+        m.state.warp.activity = None;
+        // WARP on again (WARP's app, say): a later Disconnected is the user's, never ours.
+        assert!(!m.resume_tick(at(105)) && !m.off_by_us);
+        assert_eq!(m.resume_left, RESUME_TRIES, "Connected still doesn't disarm");
+        m.state.warp.status = Some("Disconnected".into());
+        assert!(!m.resume_tick(at(106)) && !m.resume_tick(at(206)));
+        assert_eq!(m.resume_left, 0, "the user's Disconnected for 30 s gives up");
+
+        // WARP not answering: never.
+        let mut m = test_model();
+        m.arm_resume("test");
+        m.off_by_us = true;
+        m.state.warp.status = None;
+        assert!(!m.resume_tick(at(0)) && !m.resume_tick(at(100)));
+
+        // Arming again starts fresh; disarming stops it.
+        m.state.warp.status = Some("Connecting".into());
+        m.not_on_since = Some(at(0));
+        m.arm_resume("test");
+        assert!(!m.off_by_us && m.not_on_since.is_none());
+        assert!(!m.resume_tick(at(100)) && m.resume_tick(at(130)));
+        m.disarm_resume("test");
+        assert!(!m.resume_tick(at(1000)));
+    }
+
+    /// The automatic search doesn't fight a user who turned WARP off another way: a Disconnected
+    /// that isn't ours, for 30 s in a row with nothing of ours running, disarms it and the notice
+    /// goes. Anything else in between (Connecting, ours, busy) restarts the 30 s.
+    #[test]
+    fn resume_gives_up_when_the_user_turns_warp_off() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut m = test_model();
+        m.arm_resume("test");
+        m.state.warp.notice = Some(Notice::SetupDone);
+        m.state.warp.status = Some("Disconnected".into());
+        assert!(!m.resume_tick(at(0)) && !m.resume_tick(at(20)));
+        // A Connecting read restarts the 30 s.
+        m.state.warp.status = Some("Connecting".into());
+        assert!(!m.resume_tick(at(21)));
+        m.state.warp.status = Some("Disconnected".into());
+        assert!(!m.resume_tick(at(22)) && !m.resume_tick(at(51)));
+        assert_eq!((m.resume_left, m.state.warp.notice), (RESUME_TRIES, Some(Notice::SetupDone)));
+        assert!(!m.resume_tick(at(52)));
+        assert_eq!((m.resume_left, m.state.warp.notice), (0, None), "disarmed; the notice goes");
+        assert!(m.user_off_since.is_none() && m.armed_at.is_none());
+        assert!(!m.resume_tick(at(500)));
+
+        // Busy (a job of ours, getting WARP) never gives up, however long.
+        let mut m = test_model();
+        m.arm_resume("test");
+        m.state.warp.notice = Some(Notice::OnAfterHotspot);
+        m.state.warp.status = Some("Disconnected".into());
+        m.state.warp.job = Some(WarpJob::Find);
+        assert!(!m.resume_tick(at(0)) && !m.resume_tick(at(100)));
+        m.state.warp.job = None;
+        m.state.warp.get = GetWarp::Installing;
+        assert!(!m.resume_tick(at(100)) && !m.resume_tick(at(200)));
+        m.state.warp.get = GetWarp::Idle;
+        assert_eq!((m.resume_left, m.state.warp.notice), (RESUME_TRIES, Some(Notice::OnAfterHotspot)));
+        // Idle again: the 30 s start now.
+        assert!(!m.resume_tick(at(201)) && !m.resume_tick(at(230)));
+        assert_eq!(m.resume_left, RESUME_TRIES);
+        assert!(!m.resume_tick(at(231)));
+        assert_eq!((m.resume_left, m.state.warp.notice), (0, None));
+    }
+
+    /// The automatic search ends an hour after it was armed (when nothing of ours runs), and
+    /// the notice goes with it. Arming again starts a new hour.
+    #[test]
+    fn resume_expires_after_an_hour() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut m = test_model();
+        m.arm_resume("test");
+        m.armed_at = Some(at(0));
+        m.state.warp.notice = Some(Notice::SetupDone);
+        m.state.warp.status = Some("Connected".into());
+        assert!(!m.resume_tick(at(3599)));
+        assert_eq!(m.resume_left, RESUME_TRIES);
+        // A search of ours running at the hour: it ends first.
+        m.state.warp.status = Some("Connecting".into());
+        m.state.warp.activity = Some(Activity::new(Step::trying(4, 16)));
+        assert!(!m.resume_tick(at(3600)));
+        assert_eq!(m.resume_left, RESUME_TRIES);
+        m.state.warp.activity = None;
+        // Due to fire (Connecting since well over 30 s), but the hour is up: it gives up.
+        m.not_on_since = Some(at(3000));
+        assert!(!m.resume_tick(at(3601)));
+        assert_eq!((m.resume_left, m.state.warp.notice), (0, None));
+        assert!(m.armed_at.is_none());
+        m.arm_resume("again");
+        assert!(m.armed_at.is_some_and(|t| t >= t0), "a new hour");
+    }
+
+    /// The job-end "Done. WARP is set up." (and the automatic search after it) only for a job
+    /// that wasn't stopped and wasn't turning WARP off.
+    #[test]
+    fn setup_done_at_job_end_only_for_a_finished_connect() {
+        for kind in [WarpJob::Connect, WarpJob::Find, WarpJob::Setup] {
+            let mut m = test_model();
+            assert!(m.setup_done_at_job_end(kind, false), "{kind:?}");
+            assert_eq!((m.state.warp.notice, m.resume_left), (Some(Notice::SetupDone), RESUME_TRIES), "{kind:?}");
+        }
+        let mut m = test_model();
+        assert!(!m.setup_done_at_job_end(WarpJob::Disconnect, false));
+        assert!(!m.setup_done_at_job_end(WarpJob::Connect, true), "stopped");
+        m.state.warp.activity = Some(Activity::new(Step::Stopping));
+        assert!(!m.setup_done_at_job_end(WarpJob::Find, false), "Stop clicked late");
+        assert_eq!((m.state.warp.notice, m.resume_left), (None, 0));
+    }
+
+    /// WARP's refusals: its setup isn't done (the hotspot may help), or something else.
+    #[test]
+    fn refusals_are_classified() {
+        let Fail::Problem(p) = refused("Error: Missing registration.".into()) else { panic!() };
+        assert_eq!(p, Problem::NotSetUp { detail: "Error: Missing registration.".into() });
+        let Fail::Problem(p) = refused("warp-cli connect failed.".into()) else { panic!() };
+        assert_eq!(p, Problem::Refused { detail: Some("warp-cli connect failed.".into()) });
     }
 
     #[test]

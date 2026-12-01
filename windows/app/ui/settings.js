@@ -10,7 +10,7 @@ let pane = "general";
 // ---------- Tabs ----------
 
 const PANES = ["general", "sites", "routed"];
-const PANE_TITLES = { general: "General", sites: "Test Sites", routed: "Routed Domains" };
+const PANE_TITLES = { general: "General", sites: "Test Sites", routed: "Sites for the bypass" };
 
 function selectPane(name) {
   pane = name;
@@ -39,14 +39,16 @@ function renderGeneral(s) {
   login.setAttribute("aria-checked", String(s.login_enabled));
   $("login-state").textContent = s.login_enabled ? "On" : "Off";
   const lc = $("login-caption");
-  lc.textContent = s.login_message || "If the bypass was on when you quit, it turns back on at login.";
+  lc.textContent = s.login_message ||
+    "Splitwire opens when you log in. If the bypass was on when you quit, it turns back on. WARP keeps its own on/off state.";
   lc.classList.toggle("warn", !!s.login_message);
 
   for (const r of document.querySelectorAll('input[name="route"]')) r.checked = (r.value === "only") === s.only_routed;
-  $("only-label").textContent = `Only listed domains (${s.routed.length})`;
+  $("only-label").textContent = `Only your chosen sites (${s.routed.length})`;
   $("route-caption").textContent = s.only_routed
-    ? "Everything else goes direct. Edit the list under Routed Domains."
-    : "Unlisted blocked sites work too. Local and private addresses always go direct.";
+    ? "Other sites don't use the bypass. Edit the list under Sites for the bypass."
+    : "Sites you didn't list work too. Local addresses never use the bypass.";
+  $("warp-address").textContent = s.warp.endpoint || "None";
 
   if (s.flags !== shownFlags) {
     shownFlags = s.flags;

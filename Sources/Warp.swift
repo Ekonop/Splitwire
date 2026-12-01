@@ -37,8 +37,21 @@ enum Warp {
             .appendingPathComponent("Cloudflare_WARP.pkg")
     }
 
-    /// Where to get it by hand when the download fails.
-    static let pageURL = URL(string: "https://one.one.one.one/")!
+    /// Cloudflare's WARP app, for "Open WARP".
+    static let appPath = "/Applications/Cloudflare WARP.app"
+    static let appBundleID = "com.cloudflare.1dot1dot1dot1.macos"
+
+    /// Seconds each try waits for "Connected" (the first try and each address in the search).
+    /// 18: on a blocking campus network a round trip takes about 1.3 s, and a working address
+    /// can need most of that wait before WARP says "Connected".
+    static let tryTimeout = 18
+    /// Seconds each try takes on top of `tryTimeout` (disconnect, endpoint set, connect and the
+    /// status reads), for the time estimates. Tune it from the "try took" lines in the log.
+    static let tryOverhead = 4
+    /// Most addresses one search tries.
+    static let maxTries = 16
+    /// Addresses one search tries: `maxTries`, or fewer if there aren't that many.
+    static var searchTries: Int { min(maxTries, candidates.count) }
 
     /// Known-good first (worked here on 2026-11-30), then other WireGuard ports Cloudflare serves.
     static let candidates: [String] = {
@@ -56,18 +69,75 @@ enum Warp {
     }
 
     /// "Connected", "Disconnected", "Connecting", ... (nil if warp-cli is missing or not answering).
-    static func status() -> String? {
+    static func status() -> String? { statusAndReason()?.status }
+
+    /// The status and its "reason" ("Manual", ...). nil if warp-cli is missing or not answering.
+    static func statusAndReason() -> (status: String, reason: String?)? {
         let r = cmd(["-j", "status"])
-        guard r.status == 0, let data = r.out.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-        return obj["status"] as? String
+        return parseStatus(exit: r.status, out: r.out)
     }
 
-    static func endpointOverride() -> String? {
-        for line in cmd(["settings"]).out.split(separator: "\n") where line.contains("Override WARP endpoint:") {
-            return line.components(separatedBy: "Override WARP endpoint:").last?.trimmingCharacters(in: .whitespaces)
+    /// `warp-cli -j status` output to (status, reason). A WARP whose setup isn't done may not
+    /// print JSON at all; when its words mention the registration, that is kept as the reason so
+    /// the panel can say "Finish WARP's setup first" (not "WARP isn't responding").
+    static func parseStatus(exit: Int32, out: String) -> (status: String, reason: String?)? {
+        if exit == 0, let start = out.firstIndex(of: "{"), let end = out.lastIndex(of: "}"), start < end,
+           let obj = try? JSONSerialization.jsonObject(with: Data(out[start...end].utf8)) as? [String: Any],
+           let st = obj["status"] as? String {
+            let reason: String?
+            switch obj["reason"] {
+            case let r as String: reason = r
+            case let r?: reason = "\(r)"
+            case nil: reason = nil
+            }
+            return (st, reason)
+        }
+        let words = out.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        if words.range(of: "registration", options: .caseInsensitive) != nil {
+            return ("Unregistered", String(words.prefix(160)))
         }
         return nil
+    }
+
+    /// WARP's first-time setup (its terms) isn't done: the status isn't one of the usual three
+    /// and mentions the registration. Unverified on a fresh install; a miss only means the
+    /// refusal after a click says it instead.
+    static func needsSetup(status: String?, reason: String?) -> Bool {
+        guard let status, !["Connected", "Connecting", "Disconnected"].contains(status) else { return false }
+        return "\(status) \(reason ?? "")".range(of: "registration", options: .caseInsensitive) != nil
+    }
+
+    static func endpointOverride() -> String? { endpointOverride(in: cmd(["settings"]).out) }
+
+    /// The "Override WARP endpoint:" of `warp-cli settings`.
+    static func endpointOverride(in settings: String) -> String? {
+        for line in settings.split(separator: "\n") where line.contains("Override WARP endpoint:") {
+            let v = line.components(separatedBy: "Override WARP endpoint:").last?.trimmingCharacters(in: .whitespaces) ?? ""
+            return v.isEmpty ? nil : v
+        }
+        return nil
+    }
+
+    /// The "Mode:" of `warp-cli settings`: "Warp", "WarpWithDnsOverHttps", "DnsOverHttps",
+    /// "WarpProxy on port 40000", "TunnelOnly"... (not the "Exclude mode" list header).
+    static func mode(in settings: String) -> String? {
+        guard let line = settings.components(separatedBy: .newlines).first(where: { $0.contains("Mode:") && !$0.contains("mode:") }),
+              let value = line.components(separatedBy: "Mode:").dropFirst().first?.trimmingCharacters(in: .whitespaces),
+              !value.isEmpty else { return nil }
+        return value
+    }
+
+    /// Whether the mode carries all traffic through WARP: not the DNS-only modes or the local
+    /// proxy mode. nil when the mode is unknown.
+    static func fullTunnel(_ mode: String?) -> Bool? {
+        guard let m = mode else { return nil }
+        return (m.hasPrefix("Warp") && !m.hasPrefix("WarpProxy")) || m.hasPrefix("TunnelOnly")
+    }
+
+    /// The endpoint override and the mode, from one `warp-cli settings`.
+    static func settingsInfo() -> (endpoint: String?, mode: String?) {
+        let out = cmd(["settings"]).out
+        return (endpointOverride(in: out), mode(in: out))
     }
 
     // MARK: The registration's key
@@ -117,25 +187,30 @@ enum Warp {
         protocolName?.caseInsensitiveCompare("WireGuard") == .orderedSame
     }
 
-    static func noKeyMessage(_ why: String) -> String {
-        "WARP's key only works with MASQUE, and WARP couldn't get a WireGuard key (\(why)). Join another network once (your phone's hotspot) and turn WARP off and on in Splitwire there: it gets the key, and WARP can then use WireGuard here."
+    /// What `ensureWireGuardKey` did.
+    enum KeyStep: Equatable {
+        /// No MASQUE key, the key can't be read, or WARP refused WireGuard (a managed profile).
+        case notNeeded
+        /// WARP has a WireGuard key now.
+        case rekeyed
+        /// WARP kept its MASQUE key: Cloudflare's API can't be reached here. Why, for the log
+        /// and "Technical details".
+        case failed(detail: String)
     }
 
     /// Makes sure WARP has a WireGuard key, re-keying (protocol set to WireGuard first) if it has
-    /// a MASQUE one. nil when there was nothing to do (no MASQUE key, the key can't be read, or
-    /// WARP refused WireGuard, as on a managed profile) or it re-keyed; else the message for the
-    /// user. Leaves WARP disconnected when it re-keys. Only ever called when WARP is (about to be)
-    /// set to WireGuard, where a MASQUE key is the broken state.
-    static func ensureWireGuardKey(progress: (String) -> Void) -> String? {
-        guard keyKind() == .masque else { return nil }
+    /// a MASQUE one. Leaves WARP disconnected when it re-keys. Only ever called when WARP is
+    /// (about to be) set to WireGuard, where a MASQUE key is the broken state.
+    static func ensureWireGuardKey(progress: (WarpActivity) -> Void) -> KeyStep {
+        guard keyKind() == .masque else { return .notNeeded }
         Log.write("WARP's key is for MASQUE; getting a WireGuard key")
-        progress("Getting WARP a WireGuard key…")
+        progress(.finishingSetup)
         cmd(["disconnect"])
         let set = cmd(["tunnel", "protocol", "set", "WireGuard"])
         if set.status != 0 { Log.write("warp-cli tunnel protocol set WireGuard failed: \(set.out.trimmingCharacters(in: .whitespacesAndNewlines))") }
         guard protocolIsWireGuard else {
             Log.write("WARP did not switch to WireGuard; not re-keying")
-            return nil
+            return .notNeeded
         }
         // Its exit status isn't trusted: the key itself says whether it worked (read a few
         // times, in case the new key takes a moment to show).
@@ -147,7 +222,7 @@ enum Warp {
         }
         if kind != .masque {
             Log.write("WARP re-keyed; its key now reads \(kind.map { "\($0)" } ?? "unknown")")
-            return nil
+            return .rekeyed
         }
         var why = r.out.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         if why.hasPrefix("Error:") { why = String(why.dropFirst(6)) }
@@ -156,7 +231,17 @@ enum Warp {
         if r.status == 0 || why.isEmpty { why = r.status == 0 ? "WARP kept its MASQUE key" : "warp-cli exit status \(r.status)" }
         if why.count > 120 { why = why.prefix(117) + "…" }
         Log.write("WARP could not get a WireGuard key: \(r.out.trimmingCharacters(in: .whitespacesAndNewlines)) (exit \(r.status))")
-        return noKeyMessage(why)
+        return .failed(detail: "WARP's key only works with MASQUE; warp-cli tunnel rotate-keys: \(why)")
+    }
+
+    /// Why the hotspot card (`needsHotspot`) no longer applies, or nil to keep it: the key now
+    /// reads as WireGuard, the protocol isn't WireGuard any more (the user reset it), or WARP has
+    /// a new registration. A key that can't be read keeps it.
+    static func hotspotSettled(key: KeyKind?, protocolName: String?, deviceID: String?, savedDeviceID: String?) -> String? {
+        if key == .wireGuard { return "its key is a WireGuard key now" }
+        if let p = protocolName, p.caseInsensitiveCompare("WireGuard") != .orderedSame { return "its protocol is \(p) now" }
+        if let id = deviceID, let saved = savedDeviceID, id != saved { return "it has a new registration" }
+        return nil
     }
 
     // MARK: The WireGuard key at setup
@@ -226,12 +311,12 @@ enum Warp {
     /// Gets the registration `id` a WireGuard key now (protocol set to WireGuard). The protocol it
     /// had if it re-keyed, for `undoSetupRekey`; nil if not, and then the protocol is as it was.
     /// Leaves WARP disconnected (unless there was nothing to do).
-    static func setupRekey(_ id: String, progress: (String) -> Void) -> String? {
+    static func setupRekey(_ id: String, progress: (WarpActivity) -> Void) -> String? {
         let tries = keyedTries(id)
         setKeyedTries(id, tries + 1) // first: a failure isn't retried forever
         // The key was a MASQUE one, so MASQUE is what to go back to if the setting can't be read.
         let before = protocolName ?? "MASQUE"
-        if let _ = ensureWireGuardKey(progress: progress) {
+        if case .failed = ensureWireGuardKey(progress: progress) {
             restoreProtocol(before)
             Log.write("WARP keeps its MASQUE key for now (protocol back to \(before))")
             return nil
@@ -261,41 +346,79 @@ enum Warp {
         Log.write("WARP's key after going back: \(keyKind().map { "\($0)" } ?? "unknown")")
     }
 
-    enum Failure: Error {
-        /// No candidate connected.
-        case noEndpoint
-        /// warp-cli refused (for example WARP isn't set up yet); its own words.
-        case cli(String)
+    /// How a WARP job ended, when it didn't end connected.
+    enum Failure: Error, Equatable {
+        /// The search tried `tried` addresses and none connected.
+        case noEndpoint(tried: Int)
+        /// warp-cli refused to connect; its own words (empty if it said nothing).
+        case refused(String)
+        /// WARP has a MASQUE key and couldn't get another here: the hotspot card.
+        case noKey(String)
+        /// WARP didn't come back on after the setup step.
+        case reconnectFailed
 
-        var message: String {
+        /// What the card shows; nil for `noKey`, which is the hotspot card (`needsHotspot`).
+        var problem: WarpProblem? {
             switch self {
-            case .noEndpoint:
-                return "No endpoint got through. The network seems to block WARP by address; Show Log lists the ones tried."
-            case .cli(let why):
-                return "WARP said: \(why) If you haven't yet, open the Cloudflare WARP app once and accept its terms. If its setup can't reach Cloudflare on this network, do that once on your phone's hotspot."
+            case .noEndpoint(let n): return .noAddress(tried: n)
+            case .refused(let out): return Warp.classifyRefusal(out)
+            case .noKey: return nil
+            case .reconnectFailed: return .reconnectFailed
             }
         }
     }
 
-    /// Asks WARP to connect. nil if it accepted, else the message for the user.
-    static func connect() -> String? {
+    /// A refusal that mentions WARP's registration or terms means its setup isn't done;
+    /// anything else is a plain refusal. Either way its words only go under "Technical details".
+    static func classifyRefusal(_ out: String) -> WarpProblem {
+        let why = out.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        if why.isEmpty { return .refused(detail: nil) }
+        if why.range(of: "registration", options: .caseInsensitive) != nil
+            || why.range(of: "terms", options: .caseInsensitive) != nil {
+            return .notSetUp(detail: why)
+        }
+        return .refused(detail: why)
+    }
+
+    /// Asks WARP to connect. nil if it accepted.
+    static func connect() -> Failure? {
         let r = cmd(["connect"])
         guard r.status != 0 else { return nil }
-        return refused(r.out).message
+        return refused(r.out)
     }
 
     private static func refused(_ out: String) -> Failure {
-        var why = out.trimmingCharacters(in: .whitespacesAndNewlines)
-        if why.isEmpty { why = "warp-cli connect failed." }
-        if !why.hasSuffix(".") { why += "." }
-        Log.write("warp-cli connect failed: \(why)")
-        return .cli(why)
+        let why = out.trimmingCharacters(in: .whitespacesAndNewlines)
+        Log.write("warp-cli connect failed: \(why.isEmpty ? "(no output)" : why)")
+        return .refused(why)
     }
     static func disconnect() { cmd(["disconnect"]) }
 
-    /// Waits up to `seconds` for "Connected".
+    /// Whether this Mac has an IPv4 route to WARP's addresses (a hotspot on an IPv6-only mobile
+    /// network has none). Connects a UDP socket, which sends nothing. Only "network unreachable"
+    /// (or "no route to host") counts as no route; anything inconclusive counts as a route.
+    static func hasIPv4Route(to ip: String = "188.114.97.1", port: UInt16 = 854) -> Bool {
+        let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+        guard fd >= 0 else { return true }
+        defer { close(fd) }
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        guard inet_pton(AF_INET, ip, &addr.sin_addr) == 1 else { return true }
+        let r = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        }
+        if r == 0 { return true }
+        let e = errno
+        return e != ENETUNREACH && e != EHOSTUNREACH
+    }
+
+    /// Waits up to `seconds` for "Connected". Bound by the clock, not a count of reads: each
+    /// status read itself takes time.
     static func waitConnected(_ seconds: Int) -> Bool {
-        for _ in 0..<(seconds * 2) {
+        let deadline = Date().addingTimeInterval(TimeInterval(seconds))
+        while Date() < deadline {
             usleep(500_000)
             if status() == "Connected" { return true }
         }
@@ -307,30 +430,35 @@ enum Warp {
     /// Tries each candidate endpoint over WireGuard until WARP connects. Leaves WARP connected
     /// on the winner. If none works, disconnects and puts back the override it started with (an
     /// endpoint that worked before), or removes the override if there was none.
-    /// `progress` is called (on the calling thread) before each attempt. Runs for minutes at worst.
-    static func findEndpoint(maxTries: Int = 16, progress: (Int, String) -> Void) -> Result<String, Failure> {
+    /// `progress(i, n)` is called (on the calling thread) before each attempt. Runs for minutes at worst.
+    static func findEndpoint(maxTries: Int = Warp.maxTries, progress: (Int, Int) -> Void) -> Result<String, Failure> {
         // Put back afterwards if nothing better is found: an endpoint that worked before may just
         // have been slow this time, and without it the next connect starts on WARP's own
         // addresses, which a network like this blocks.
         let prior = endpointOverride()
         cmd(["tunnel", "protocol", "set", "WireGuard"])
-        var outcome = Result<String, Failure>.failure(.noEndpoint)
-        for (i, ep) in candidates.prefix(maxTries).enumerated() {
-            progress(i + 1, ep)
+        let list = Array(candidates.prefix(maxTries))
+        var tried = 0
+        var refusal: Failure?
+        for (i, ep) in list.enumerated() {
+            progress(i + 1, list.count)
+            tried = i + 1
+            let tryStarted = Date()
+            Log.write("WARP: trying \(ep) (\(i + 1) of \(list.count))")
             cmd(["disconnect"])
             cmd(["tunnel", "endpoint", "set", ep])
             let r = cmd(["connect"])
             if r.status != 0 {
                 // WARP itself refused (not set up, or another problem): no endpoint will help.
-                outcome = .failure(refused(r.out))
+                refusal = refused(r.out)
                 break
             }
             let started = Date()
-            if waitConnected(14) {
-                Log.write("WARP connected via \(ep) after \(String(format: "%.1f", Date().timeIntervalSince(started))) s")
+            if waitConnected(tryTimeout) {
+                Log.write("WARP connected via \(ep) after \(String(format: "%.1f", Date().timeIntervalSince(started))) s (try took \(String(format: "%.1f", Date().timeIntervalSince(tryStarted))) s)")
                 return .success(ep)
             }
-            Log.write("WARP endpoint \(ep) did not connect")
+            Log.write("WARP endpoint \(ep) did not connect (try took \(String(format: "%.1f", Date().timeIntervalSince(tryStarted))) s)")
         }
         cmd(["disconnect"])
         if let prior, !prior.isEmpty {
@@ -339,6 +467,6 @@ enum Warp {
         } else {
             cmd(["tunnel", "endpoint", "reset"])
         }
-        return outcome
+        return .failure(refusal ?? .noEndpoint(tried: tried))
     }
 }

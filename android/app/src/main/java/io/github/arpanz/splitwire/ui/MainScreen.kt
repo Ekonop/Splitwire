@@ -1,6 +1,19 @@
 package io.github.arpanz.splitwire.ui
 
 import android.os.Build
+import android.content.Context
+import android.content.Intent
+import android.provider.Settings
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringArrayResource
+import androidx.compose.ui.semantics.onLongClick
+import io.github.arpanz.splitwire.WarpActivity
+import io.github.arpanz.splitwire.WarpIssue
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -132,13 +145,26 @@ fun MainScreen(
             }
         }
 
-        AnimatedVisibility(state.phase is Phase.Failed, enter = expandVertically(smooth()) + fadeIn(), exit = shrinkVertically(smooth()) + fadeOut()) {
-            // The last message stays while the banner animates out.
-            var msg by remember { mutableStateOf("") }
-            (state.phase as? Phase.Failed)?.let { msg = it.message }
-            Banner(AppIcons.Warning, msg, LocalStatusColors.current.bad) {
-                PillButton(onClick = { onSetOn(true) }, enabled = !state.busy) { Text(stringResource(R.string.try_again)) }
-            }
+        // The hero card says what went wrong; this holds its steps and buttons (shown once).
+        val heroIssue = state.heroIssue
+        val context = LocalContext.current
+        AnimatedVisibility(heroIssue != null && hasActions(heroIssue, state.heroDetail(heroIssue)), enter = expandVertically(smooth()) + fadeIn(), exit = shrinkVertically(smooth()) + fadeOut()) {
+            // The last problem stays while the panel animates out.
+            var last by remember { mutableStateOf(heroIssue) }
+            if (heroIssue != null) last = heroIssue
+            val issue = last ?: return@AnimatedVisibility
+            IssueCard(
+                issue = issue, setup = false, detail = state.heroDetail(issue), showHeader = false,
+                accent = if (state.phase is Phase.Failed) LocalStatusColors.current.bad else LocalStatusColors.current.warn,
+                enabled = !state.busy,
+                onAction = { action ->
+                    when (action) {
+                        IssueAction.TRY_AGAIN, IssueAction.MOBILE_DATA -> onSetOn(true)
+                        IssueAction.TRY_OTHER_ADDRESSES -> api.findWarpEndpoint()
+                        IssueAction.OPEN_VPN_SETTINGS -> openVpnSettings(context)
+                    }
+                },
+            )
         }
         AnimatedVisibility(state.phase == Phase.NeedsPermission, enter = expandVertically(smooth()) + fadeIn(), exit = shrinkVertically(smooth()) + fadeOut()) {
             Banner(
@@ -204,9 +230,13 @@ private fun HeroCard(state: UiState, onSetOn: (Boolean) -> Unit, modifier: Modif
     val look = state.look
     val tint by animateColorAsState(lookTint(look), smooth(), label = "tint")
     val checked = state.phase == Phase.On || state.phase == Phase.Starting
-    // Turning off is always allowed (it also cuts an endpoint search short); turning WARP on
-    // needs terms accepted and a registered device.
-    val canToggle = if (checked) state.phase != Phase.Stopping else !state.busy && state.warpReady
+    // Locked while turning on, so a stray tap can't cancel a 3-minute search: "Stop" does that.
+    // Turning WARP on needs terms accepted and a registered device.
+    val canToggle = when (state.phase) {
+        Phase.On -> true
+        Phase.Starting, Phase.Stopping -> false
+        else -> !state.busy && state.warpReady
+    }
     val view = LocalView.current
     val toggle = { on: Boolean ->
         val feedback = if (Build.VERSION.SDK_INT >= 34) {
@@ -266,8 +296,37 @@ private fun HeroCard(state: UiState, onSetOn: (Boolean) -> Unit, modifier: Modif
             ) {
                 Row(Modifier.padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     state.warp.handshakeAgeSec?.let {
-                        Chip(stringResource(R.string.chip_handshake, secondsText(res, it)))
+                        Chip(stringResource(R.string.chip_last_reply, secondsText(res, it)))
                     }
+                }
+            }
+            // Turning on: a progress line (filling up during a search) and the only way to cancel.
+            AnimatedVisibility(
+                state.phase == Phase.Starting,
+                enter = expandVertically(smooth()) + fadeIn(),
+                exit = shrinkVertically(smooth()) + fadeOut(),
+            ) {
+                Column(Modifier.padding(top = 14.dp)) {
+                    val progress = state.searchProgress
+                    val c = MaterialTheme.colorScheme
+                    if (progress != null) {
+                        val shown by animateFloatAsState(progress, smooth(), label = "search")
+                        LinearProgressIndicator(
+                            progress = { shown },
+                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
+                            color = c.onSurface, trackColor = c.surfaceContainerHighest,
+                            drawStopIndicator = {},
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
+                            color = c.onSurface, trackColor = c.surfaceContainerHighest,
+                        )
+                    }
+                    TextButton(
+                        onClick = { toggle(false) },
+                        modifier = Modifier.padding(top = 4.dp).offset(x = (-12).dp),
+                    ) { Text(stringResource(R.string.stop), fontWeight = FontWeight.SemiBold) }
                 }
             }
         }
@@ -434,60 +493,67 @@ private fun AgoLabel(then: Long) {
     LaunchedEffect(then) {
         while (true) { now = System.currentTimeMillis(); delay(5_000) }
     }
-    Caption(agoText(res, then, now))
+    Caption(stringResource(R.string.checked_through_warp, agoText(res, then, now)))
 }
 
 @Composable
 private fun SiteRow(host: String, result: SiteResult?, pending: Boolean, modifier: Modifier = Modifier) {
-    val res = LocalResources.current
     val s = LocalStatusColors.current
-    val color = when (result?.verdict) {
-        Verdict.PASS -> s.good
-        Verdict.BLOCKED -> s.bad
-        Verdict.UNREACHABLE -> s.warn
-        null -> MaterialTheme.colorScheme.outline
+    // Only Open or Blocked; why it didn't open shows on long-press.
+    val open = result?.verdict == Verdict.PASS
+    val color = when {
+        result == null -> MaterialTheme.colorScheme.outline
+        open -> s.good
+        else -> s.bad
     }
-    val label = when (result?.verdict) {
-        Verdict.PASS -> R.string.verdict_open
-        Verdict.BLOCKED -> R.string.verdict_blocked
-        Verdict.UNREACHABLE -> R.string.verdict_unreachable
-        null -> null
-    }?.let { stringResource(it) }
-    Row(
+    val label = result?.let { stringResource(if (open) R.string.verdict_open else R.string.verdict_blocked) }
+    val reason = result?.reason?.takeIf { !open }?.let { stringResource(reasonText(it)) }
+    var showReason by rememberSaveable(host) { mutableStateOf(false) }
+    val showWhy = stringResource(R.string.site_show_reason)
+    Column(
         modifier
             .fillMaxWidth()
             .heightIn(min = 44.dp)
+            .then(
+                if (reason == null) Modifier
+                else Modifier
+                    .pointerInput(reason) { detectTapGestures(onLongPress = { showReason = !showReason }) }
+                    .semantics { onLongClick(showWhy) { showReason = !showReason; true } },
+            )
             .semantics(mergeDescendants = true) {},
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.Center,
     ) {
-        Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
-            when {
-                result != null -> Box(Modifier.size(10.dp).clip(CircleShape).background(color).semantics { contentDescription = label.orEmpty() })
-                pending -> CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.outline)
-                else -> Box(Modifier.size(10.dp).clip(CircleShape).background(color.copy(alpha = 0.4f)))
+        Row(Modifier.heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+                when {
+                    result != null -> Box(Modifier.size(10.dp).clip(CircleShape).background(color).semantics { contentDescription = label.orEmpty() })
+                    pending -> CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.outline)
+                    else -> Box(Modifier.size(10.dp).clip(CircleShape).background(color.copy(alpha = 0.4f)))
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+            Text(
+                host,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+                color = if (result == null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.MiddleEllipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (label != null) {
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = color,
+                    maxLines = 1,
+                )
             }
         }
-        Spacer(Modifier.width(10.dp))
-        Text(
-            host,
-            style = MaterialTheme.typography.bodyLarge,
-            fontWeight = FontWeight.Medium,
-            color = if (result == null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.MiddleEllipsis,
-            modifier = Modifier.weight(1f),
-        )
-        if (result != null) {
-            Spacer(Modifier.width(8.dp))
-            Text(
-                if (result.verdict == Verdict.PASS) label.orEmpty() else result.shortReason(res),
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = color,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 140.dp),
-            )
+        AnimatedVisibility(showReason && reason != null) {
+            Caption(reason.orEmpty(), Modifier.padding(start = 32.dp, bottom = 6.dp))
         }
     }
 }
@@ -498,18 +564,33 @@ private fun SiteRow(host: String, result: SiteResult?, pending: Boolean, modifie
 private fun WarpCard(state: UiState, api: SplitwireApi, onSetOn: (Boolean) -> Unit, modifier: Modifier) {
     val w = state.warp
     val res = LocalResources.current
+    val context = LocalContext.current
     val s = LocalStatusColors.current
     val c = MaterialTheme.colorScheme
-    // "Agree and turn on": once the device is registered, turn WARP on (asks for VPN consent the
-    // first time). A failed registration cancels it; the button is there to try again.
+    // "Agree and turn on": once the device is set up, turn WARP on (asks for VPN consent the
+    // first time). A failed setup cancels it; the problem card's buttons start it again.
     var turnOnWhenReady by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(w.registered, w.busy, w.message) {
-        if (!turnOnWhenReady || w.busy != null) return@LaunchedEffect
+    LaunchedEffect(w.registered, w.activity, w.issue) {
+        if (!turnOnWhenReady || w.activity != null) return@LaunchedEffect
         if (w.registered) {
             turnOnWhenReady = false
             onSetOn(true)
-        } else if (w.message != null) {
-            turnOnWhenReady = false // registration failed; the message says why
+        } else if (w.issue != null) {
+            turnOnWhenReady = false // setup failed; the card says why
+        }
+    }
+    val setUp = { overMobileData: Boolean ->
+        api.acceptWarpTerms()
+        turnOnWhenReady = true
+        api.registerWarp(overMobileData)
+    }
+    val issue = state.cardIssue
+    val onAction = { action: IssueAction ->
+        when (action) {
+            IssueAction.TRY_AGAIN -> if (w.registered) onSetOn(true) else setUp(false)
+            IssueAction.MOBILE_DATA -> setUp(true)
+            IssueAction.TRY_OTHER_ADDRESSES -> api.findWarpEndpoint()
+            IssueAction.OPEN_VPN_SETTINGS -> openVpnSettings(context)
         }
     }
     SectionCard(title = stringResource(R.string.warp_title), modifier = modifier) {
@@ -532,58 +613,54 @@ private fun WarpCard(state: UiState, api: SplitwireApi, onSetOn: (Boolean) -> Un
                             append(".")
                         }
                         Text(text, style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant)
-                        Spacer(Modifier.height(14.dp))
-                        val failed = w.message != null && w.busy == null
-                        PillButton(
-                            onClick = {
-                                api.acceptWarpTerms()
-                                turnOnWhenReady = true
-                                api.registerWarp()
-                            },
-                            enabled = w.busy == null,
-                            primary = !failed,
-                        ) {
-                            if (w.busy != null) {
-                                CircularProgressIndicator(Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
-                                Spacer(Modifier.width(10.dp))
-                                Text(w.busy, fontWeight = FontWeight.SemiBold)
-                            } else {
-                                Text(stringResource(if (failed) R.string.try_again else R.string.warp_agree_turn_on), fontWeight = FontWeight.SemiBold)
+                        // After a failed setup, its card (below) holds the buttons instead.
+                        val settingUp = w.activity as? WarpActivity.SettingUp
+                        AnimatedVisibility(issue == null || settingUp != null) {
+                            Column {
+                                Spacer(Modifier.height(14.dp))
+                                PillButton(onClick = { setUp(false) }, enabled = settingUp == null) {
+                                    if (settingUp != null) {
+                                        CircularProgressIndicator(Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(
+                                            stringResource(if (settingUp.overMobileData) R.string.warp_setting_up_mobile else R.string.warp_setting_up),
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    } else {
+                                        Text(stringResource(R.string.warp_agree_turn_on), fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
                             }
                         }
-                        MobileDataHint(
-                            message = if (failed) w.message else null,
-                            onUseMobileData = {
-                                api.acceptWarpTerms()
-                                turnOnWhenReady = true
-                                api.registerWarp(overMobileData = true)
-                            },
-                        )
+                        CardIssue(issue, setup = true, state = state, onAction = onAction)
                     }
                     else -> {
-                        val connected = state.warpConnected
-                        val on = state.phase == Phase.On
+                        val phase = state.phase
                         val (icon, color, title) = when {
-                            connected -> Triple(AppIcons.CloudDone, s.good, stringResource(R.string.warp_connected))
-                            on -> Triple(AppIcons.Cloud, s.warn, stringResource(R.string.warp_connecting))
+                            phase is Phase.Failed -> Triple(AppIcons.CloudOutline, s.bad, stringResource(copyFor(phase.issue).title))
+                            phase == Phase.NeedsPermission -> Triple(AppIcons.CloudOutline, s.warn, stringResource(R.string.warp_waiting_ok))
+                            phase == Phase.Starting -> Triple(AppIcons.Cloud, s.warn, stringResource(R.string.warp_connecting))
+                            phase == Phase.Stopping -> Triple(AppIcons.CloudOutline, c.onSurfaceVariant, stringResource(R.string.headline_stopping))
+                            state.warpConnected -> Triple(AppIcons.CloudDone, s.good, stringResource(R.string.warp_connected))
+                            state.warpNoReplies -> Triple(AppIcons.Cloud, s.warn, stringResource(R.string.warp_no_reply))
+                            phase == Phase.On -> Triple(AppIcons.Cloud, s.warn, stringResource(R.string.warp_connecting))
                             else -> Triple(AppIcons.CloudOutline, c.onSurfaceVariant, stringResource(R.string.warp_ready))
                         }
+                        val on = phase == Phase.On
                         val endpoint = w.endpoint?.let { stringResource(R.string.warp_endpoint, it) } ?: stringResource(R.string.warp_endpoint_default)
                         val via = w.via?.let { stringResource(viaLabel(it)) }
                         val detail = when {
                             on && via != null -> endpoint + "\n" + stringResource(R.string.warp_via, via)
-                            on -> endpoint
-                            else -> endpoint + "\n" + stringResource(R.string.warp_ready_detail)
+                            phase == Phase.Off -> endpoint + "\n" + stringResource(R.string.warp_ready_detail)
+                            else -> endpoint
                         }
                         WarpStatusRow(icon, color, title, detail, busy = false)
-                        if (on && w.pathError != null) {
-                            Spacer(Modifier.height(12.dp))
-                            Banner(AppIcons.Warning, stringResource(R.string.warp_no_route, w.pathError), s.warn)
-                        }
                         Spacer(Modifier.height(14.dp))
-                        // Loading to done: the button morphs into a progress line while searching.
+                        // While turning on, the hero card shows the progress; otherwise the button
+                        // morphs into a progress line while testing.
+                        val busyText = w.activity?.takeIf { phase != Phase.Starting }?.let { state.startingText(res) }
                         AnimatedContent(
-                            targetState = w.busy,
+                            targetState = busyText,
                             transitionSpec = { (fadeIn(smooth()) + scaleIn(bouncy(), initialScale = 0.92f)) togetherWith fadeOut(smooth()) using SizeTransform(clip = false) },
                             label = "warpBusy",
                         ) { busy ->
@@ -612,21 +689,38 @@ private fun WarpCard(state: UiState, api: SplitwireApi, onSetOn: (Boolean) -> Un
                             test = w.test,
                             current = w.endpoint,
                             on = on,
-                            enabled = w.busy == null && !state.busy,
+                            enabled = w.activity == null && !state.busy,
                             onPick = api::useWarpEndpoint,
                         )
-                        WarpMessage(w.message)
-                        // Nothing answered the quick test: offer the slow search, one tunnel at a time.
-                        AnimatedVisibility(w.busy == null && w.test?.answered == 0) {
+                        CardIssue(issue, setup = false, state = state, onAction = onAction)
+                        // Nothing answered the last test (and no card offers it): offer the slow search.
+                        AnimatedVisibility(state.offerSearchLink) {
                             TextButton(onClick = api::findWarpEndpoint, enabled = !state.busy, modifier = Modifier.padding(top = 6.dp)) {
                                 Icon(AppIcons.Search, null, Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text(stringResource(R.string.warp_find))
+                                Text(stringResource(R.string.try_other_addresses))
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+/** The WARP card's problem, if any, animated in and out (the last one stays while it leaves). */
+@Composable
+private fun CardIssue(issue: WarpIssue?, setup: Boolean, state: UiState, onAction: (IssueAction) -> Unit) {
+    AnimatedVisibility(issue != null, enter = expandVertically(smooth()) + fadeIn(), exit = shrinkVertically(smooth()) + fadeOut()) {
+        var last by remember { mutableStateOf(issue) }
+        if (issue != null) last = issue
+        val shown = last ?: return@AnimatedVisibility
+        Column {
+            Spacer(Modifier.height(16.dp))
+            IssueCard(
+                issue = shown, setup = setup, detail = state.cardDetail(shown), showHeader = true,
+                accent = LocalStatusColors.current.warn, enabled = !state.busy && state.warp.activity == null, onAction = onAction,
+            )
         }
     }
 }
@@ -742,53 +836,116 @@ private fun WarpStatusRow(icon: ImageVector, color: Color, title: String, detail
     }
 }
 
+/** Whether a hero problem has anything to show below the hero (steps, buttons or details). */
+private fun hasActions(issue: WarpIssue, detail: String?): Boolean {
+    val copy = copyFor(issue)
+    return copy.steps != null || copy.primary != null || copy.secondary != null || detail != null
+}
+
+/** Android's VPN settings, where another app's "Always-on VPN" is turned off. */
+fun openVpnSettings(context: Context) {
+    runCatching {
+        context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }.onFailure { runCatching { context.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
+}
+
 /**
- * Shown when setup couldn't reach Cloudflare: the network is probably blocking it. Setup only
- * has to get through once, so it offers to do it over mobile data (Wi-Fi can stay on).
+ * One problem, one card: the mobile-data picture (setup only), title and body ([showHeader]:
+ * false when the hero card already shows them), numbered steps, at most two buttons, and a
+ * "What does this mean?" line that shows the raw [detail] (local text only, no links).
  */
 @Composable
-private fun MobileDataHint(message: String?, onUseMobileData: () -> Unit) {
+fun IssueCard(
+    issue: WarpIssue,
+    setup: Boolean,
+    detail: String?,
+    showHeader: Boolean,
+    accent: Color,
+    enabled: Boolean,
+    onAction: (IssueAction) -> Unit,
+) {
     val c = MaterialTheme.colorScheme
-    AnimatedVisibility(message != null, enter = expandVertically(smooth()) + fadeIn(), exit = shrinkVertically(smooth()) + fadeOut()) {
-        var last by remember { mutableStateOf("") }
-        if (message != null) last = message
-        Column {
-            Spacer(Modifier.height(16.dp))
-            Panel(color = c.surfaceContainerHigh, radius = 24.dp) {
-                Column(Modifier.padding(18.dp)) {
-                    Image(
-                        painterResource(R.drawable.illustration_mobile_data),
-                        contentDescription = stringResource(R.string.mobile_data_picture),
-                        colorFilter = ColorFilter.tint(c.onSurface),
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxWidth().height(96.dp),
-                    )
-                    Spacer(Modifier.height(16.dp))
-                    Text(stringResource(R.string.mobile_data_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(6.dp))
-                    Text(stringResource(R.string.mobile_data_body), style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant)
-                    Spacer(Modifier.height(16.dp))
-                    PillButton(onClick = onUseMobileData, modifier = Modifier.fillMaxWidth()) {
-                        Icon(AppIcons.Cellular, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.mobile_data_button), fontWeight = FontWeight.SemiBold)
+    val copy = copyFor(issue, setup)
+    Panel(Modifier.fillMaxWidth(), color = c.surfaceContainerHigh, radius = 24.dp, border = accent.copy(alpha = 0.35f)) {
+        Column(Modifier.padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 12.dp)) {
+            if (copy.picture) {
+                Image(
+                    painterResource(R.drawable.illustration_mobile_data),
+                    contentDescription = stringResource(R.string.mobile_data_picture),
+                    colorFilter = ColorFilter.tint(c.onSurface),
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxWidth().height(96.dp),
+                )
+                Spacer(Modifier.height(16.dp))
+            }
+            if (showHeader) {
+                Row(verticalAlignment = Alignment.Top) {
+                    if (!copy.picture) {
+                        Icon(AppIcons.Warning, null, Modifier.padding(top = 2.dp, end = 10.dp).size(18.dp), tint = accent)
                     }
-                    Spacer(Modifier.height(12.dp))
-                    Text(last, style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
+                    Text(stringResource(copy.title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 }
+                copy.body?.let {
+                    Spacer(Modifier.height(6.dp))
+                    Text(stringResource(it), style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant)
+                }
+            }
+            copy.steps?.let { steps ->
+                if (showHeader) Spacer(Modifier.height(14.dp))
+                Steps(stringArrayResource(steps).toList())
+            }
+            val buttons = listOfNotNull(copy.primary, copy.secondary)
+            if (buttons.isNotEmpty()) {
+                Spacer(Modifier.height(if (showHeader || copy.steps != null) 16.dp else 4.dp))
+                // Wraps to a second line when both buttons don't fit (e.g. "Set up over mobile data").
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    buttons.forEachIndexed { i, action ->
+                        PillButton(onClick = { onAction(action) }, primary = i == 0, enabled = enabled) {
+                            if (action == IssueAction.MOBILE_DATA) {
+                                Icon(AppIcons.Cellular, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            Text(stringResource(labelFor(action, issue)), fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
+                    }
+                }
+            }
+            if (detail != null) WhatDoesThisMean(detail)
+            else if (buttons.isNotEmpty() || copy.steps != null || showHeader) Spacer(Modifier.height(4.dp))
+        }
+    }
+}
+
+/** Numbered steps, each a number in a small circle and one short sentence. */
+@Composable
+private fun Steps(steps: List<String>) {
+    val c = MaterialTheme.colorScheme
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        steps.forEachIndexed { i, step ->
+            Row(verticalAlignment = Alignment.Top) {
+                Box(
+                    Modifier.size(22.dp).clip(CircleShape).background(c.onSurface),
+                    contentAlignment = Alignment.Center,
+                ) { Text("${i + 1}", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = c.surface) }
+                Spacer(Modifier.width(12.dp))
+                Text(step, style = MaterialTheme.typography.bodyMedium, color = c.onSurface, modifier = Modifier.padding(top = 1.dp))
             }
         }
     }
 }
 
+/** "What does this mean?": opens a small grey "Technical details" line. */
 @Composable
-private fun WarpMessage(message: String?) {
-    AnimatedVisibility(message != null, enter = expandVertically(smooth()) + fadeIn(), exit = shrinkVertically(smooth()) + fadeOut()) {
-        var last by remember { mutableStateOf("") }
-        if (message != null) last = message
-        Column {
-            Spacer(Modifier.height(12.dp))
-            Banner(AppIcons.Warning, last, LocalStatusColors.current.warn)
+private fun WhatDoesThisMean(detail: String) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    Column {
+        TextButton(onClick = { open = !open }, modifier = Modifier.offset(x = (-12).dp)) {
+            Text(stringResource(R.string.what_does_this_mean))
+            Spacer(Modifier.width(4.dp))
+            SpringRotate(if (open) 90f else 0f) { Icon(AppIcons.ChevronRight, null, Modifier.size(18.dp)) }
+        }
+        AnimatedVisibility(open) {
+            Caption(stringResource(R.string.technical_details, detail), Modifier.padding(bottom = 6.dp), color = MaterialTheme.colorScheme.outline)
         }
     }
 }

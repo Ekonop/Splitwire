@@ -1,0 +1,386 @@
+<!doctype html>
+<!-- The Mac picture guide, "Start here (Mac).png", which build.sh copies into
+     Splitwire.app/Contents/Resources and the Help button opens. Render with:
+       brand/make_guide.sh
+     Same style and, where the steps are the same, the same captions as
+     start-here-windows.html: change both together. Drawn, simplified UI only (no
+     screenshots, no Apple or Cloudflare logos), so it doesn't go out of date. Yellow rings
+     mark what to click. Splitwire's own card uses the Mac panel's colours (Palette in
+     Sources/Views.swift). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Splitwire: start here (Mac)</title>
+<style>
+  @font-face { font-family: "Geist"; src: url("../../docs/assets/fonts/geist.woff2") format("woff2"); font-weight: 100 900; }
+  :root {
+    --ink: #0a0a0b; --sub: #6b6b73; --faint: #a1a1aa; --line: #e2e2e5; --raised: #ececee;
+    --bg: #f2f2f3; --green: #16a34a; --ring: #ffc400;
+  }
+  html, body { margin: 0; background: #ffffff; }
+  body { width: 1200px; font-family: "Geist", "Segoe UI", system-ui, -apple-system, sans-serif; color: var(--ink);
+    -webkit-font-smoothing: antialiased; }
+  .page { padding: 56px 48px 48px; }
+  svg text { font-family: "Geist", "Segoe UI", system-ui, -apple-system, sans-serif; }
+
+  header { display: flex; align-items: center; gap: 22px; margin-bottom: 40px; }
+  .tile { width: 76px; height: 76px; border-radius: 20px; background: var(--ink); display: grid; place-items: center; flex: none; }
+  .tile svg { width: 50px; height: 50px; }
+  header h1 { margin: 0; font-size: 52px; line-height: 1; font-weight: 800; letter-spacing: -0.035em; }
+  header p { margin: 10px 0 0; font-size: 22px; color: var(--sub); }
+
+  .step { border: 2px solid var(--line); border-radius: 28px; padding: 30px 32px 30px; margin-bottom: 28px; }
+  .head { display: flex; align-items: center; gap: 20px; margin-bottom: 22px; }
+  .num { flex: none; width: 68px; height: 68px; border-radius: 50%; background: var(--ink); color: #fff;
+    display: grid; place-items: center; font-size: 40px; font-weight: 800; letter-spacing: -0.03em; }
+  .head h2 { margin: 0; font-size: 36px; line-height: 1.1; font-weight: 800; letter-spacing: -0.03em; flex: 1; }
+  .tag { flex: none; font-size: 20px; font-weight: 600; padding: 10px 18px; border-radius: 999px; background: var(--raised); }
+  .art { display: block; width: 1032px; height: auto; margin: 0 auto; overflow: visible; }
+  .cap { margin: 22px 0 0; font-size: 28px; line-height: 1.3; font-weight: 650; letter-spacing: -0.01em; }
+  .cap2 { margin: 6px 0 0; font-size: 22px; line-height: 1.35; color: var(--sub); }
+  .hero-art { display: block; width: 560px; margin: 0 auto 26px; }
+  .minis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+  .mini { border: 2px solid var(--line); border-radius: 20px; padding: 18px 18px 20px; }
+  .mini svg { display: block; width: 100%; height: auto; overflow: visible; }
+  .mini p { margin: 12px 0 0; font-size: 22px; line-height: 1.3; font-weight: 600; }
+  .letter { display: inline-grid; place-items: center; width: 38px; height: 38px; border-radius: 50%;
+    border: 3px solid var(--ink); font-size: 21px; font-weight: 800; margin-bottom: 8px; }
+  footer { margin-top: 36px; padding-top: 26px; border-top: 2px solid var(--line); font-size: 24px; color: var(--sub); text-align: center; }
+  footer b { color: var(--ink); font-weight: 700; }
+</style>
+</head>
+<body>
+<!-- Shared drawings, reused with <use href="#…">. 24-unit icons come from windows/app/ui/common.js. -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="mark" viewBox="0 0 24 24"><path d="M12,2 L4,5 V11 C4,16.05 7.41,20.76 12,22 C16.59,20.76 20,16.05 20,11 V5 Z" fill="currentColor"/><path d="M8.2,8.8 L12,12.6 L15.8,8.8 M12,12.6 V17.4" fill="none" stroke="var(--knock, #fff)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="cloud" viewBox="0 0 24 24"><path d="M6.6 18.6a4 4 0 0 1-.4-7.98A6 6 0 0 1 17.6 9.4a4.6 4.6 0 0 1-.1 9.2Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></symbol>
+    <symbol id="cloud-slash" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6.6 18.6a4 4 0 0 1-.4-7.98A6 6 0 0 1 17.6 9.4a4.6 4.6 0 0 1-.1 9.2Z"/><path d="M3.5 4.5l17 16"/></g></symbol>
+    <symbol id="cloud-check" viewBox="0 0 24 24"><path d="M6.6 18.6a4 4 0 0 1-.4-7.98A6 6 0 0 1 17.6 9.4a4.6 4.6 0 0 1-.1 9.2Z" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M9.3 14.1l1.9 1.9 3.6-3.8" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="lock" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10.5" width="14" height="10" rx="2.2" fill="currentColor"/><path d="M8 10.5V7.6a4 4 0 0 1 8 0v2.9"/></g></symbol>
+    <symbol id="laptop" viewBox="0 0 120 80"><g fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"><rect x="16" y="6" width="88" height="56" rx="5"/><path d="M4 68h112v3a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4Z"/></g></symbol>
+    <symbol id="phone" viewBox="0 0 50 90"><g fill="none" stroke="currentColor" stroke-width="5" stroke-linejoin="round"><rect x="4" y="4" width="42" height="82" rx="8"/></g><path d="M19 76h12" stroke="currentColor" stroke-width="4" stroke-linecap="round"/></symbol>
+    <symbol id="waves" viewBox="0 0 40 60"><g fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round"><path d="M26 18a17 17 0 0 0 0 24"/><path d="M14 8a30 30 0 0 0 0 44"/></g></symbol>
+    <symbol id="wifi" viewBox="0 0 60 50"><g fill="none" stroke="currentColor" stroke-width="5.5" stroke-linecap="round"><path d="M5 17a36 36 0 0 1 50 0"/><path d="M14 27a23 23 0 0 1 32 0"/><path d="M23 36.5a10 10 0 0 1 14 0"/></g><circle cx="30" cy="44" r="4" fill="currentColor"/></symbol>
+    <symbol id="cursor" viewBox="0 0 24 24"><path d="M5 3l14 9.5-6.2 1.2 3.6 6.8-2.6 1.4-3.6-6.8L5.5 19Z" fill="#fff" stroke="#0a0a0b" stroke-width="1.6" stroke-linejoin="round"/></symbol>
+    <marker id="head" viewBox="0 0 12 12" refX="6" refY="6" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M1 1l10 5-10 5z" fill="#0a0a0b"/></marker>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="130%"><feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#000" flood-opacity="0.12"/></filter>
+  </defs>
+</svg>
+
+<!-- Mac-only drawings. -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="macbook" viewBox="0 0 120 80"><g fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"><rect x="16" y="6" width="88" height="56" rx="5"/><path d="M4 68h112v3a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4Z"/></g><path d="M52 8h16v3a3 3 0 0 1-3 3h-10a3 3 0 0 1-3-3Z" fill="currentColor"/></symbol>
+    <symbol id="tile" viewBox="0 0 24 24"><rect width="24" height="24" rx="5.5" fill="#0a0a0b"/><g transform="translate(4.2 4.2) scale(.65)"><path d="M12,2 L4,5 V11 C4,16.05 7.41,20.76 12,22 C16.59,20.76 20,16.05 20,11 V5 Z" fill="#fafafa"/><path d="M8.2,8.8 L12,12.6 L15.8,8.8 M12,12.6 V17.4" fill="none" stroke="#0a0a0b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></g></symbol>
+    <symbol id="shield-slash" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.6 4.6 5.5v5.6c0 4.5 3.1 8.4 7.4 10.3 4.3-1.9 7.4-5.8 7.4-10.3V5.5Z"/><path d="M3.5 3.5l17 17"/></g></symbol>
+    <symbol id="shield-line" viewBox="0 0 24 24"><path d="M12 2.6 4.6 5.5v5.6c0 4.5 3.1 8.4 7.4 10.3 4.3-1.9 7.4-5.8 7.4-10.3V5.5Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+    <symbol id="key" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10.5" width="14" height="10" rx="2.2"/><path d="M8 10.5V7.6a4 4 0 0 1 8 0v2.9"/></g></symbol>
+  </defs>
+</svg>
+
+<div class="page">
+  <header>
+    <span class="tile"><svg viewBox="0 0 24 24" style="--knock:#0a0a0b;color:#fafafa"><use href="#mark"/></svg></span>
+    <div>
+      <h1>Splitwire: start here</h1>
+      <p>For Mac (macOS 14 or newer)</p>
+    </div>
+  </header>
+
+  <!-- 1 -->
+  <section class="step">
+    <div class="head"><span class="num">1</span><h2>Open Splitwire</h2><span class="tag">One-line installer? Already open. Go to 3.</span></div>
+    <svg class="art" viewBox="0 0 1032 280">
+      <!-- zip file, double-clicked -->
+      <g transform="translate(60 30)" fill="none" stroke="#0a0a0b" stroke-width="5" stroke-linejoin="round" stroke-linecap="round">
+        <path d="M0 8a8 8 0 0 1 8-8h62l34 34v118a8 8 0 0 1-8 8H8a8 8 0 0 1-8-8Z"/>
+        <path d="M70 0v34h34"/>
+        <path d="M40 8h12M40 24h12M40 40h12M40 56h12"/>
+        <rect x="36" y="70" width="20" height="26" rx="4"/>
+      </g>
+      <use href="#cursor" x="138" y="108" width="40" height="40"/>
+      <text x="196" y="128" font-size="22" font-weight="800">×2</text>
+      <text x="112" y="230" font-size="19" font-weight="600" text-anchor="middle">Splitwire-macos.zip</text>
+      <path d="M262 110h70" fill="none" stroke="#0a0a0b" stroke-width="5" stroke-linecap="round" marker-end="url(#head)"/>
+      <!-- the app -->
+      <use href="#tile" x="360" y="40" width="130" height="130"/>
+      <text x="425" y="230" font-size="19" font-weight="600" text-anchor="middle">Splitwire</text>
+      <!-- drag to Applications -->
+      <path d="M512 110 C 600 40, 700 40, 770 96" fill="none" stroke="#0a0a0b" stroke-width="5" stroke-linecap="round" stroke-dasharray="2 14" marker-end="url(#head)"/>
+      <text x="640" y="150" font-size="20" font-weight="700" text-anchor="middle">drag</text>
+      <g transform="translate(800 46)" fill="none" stroke="#0a0a0b" stroke-width="5" stroke-linejoin="round">
+        <path d="M0 10a8 8 0 0 1 8-8h34l12 14h56a8 8 0 0 1 8 8v86a8 8 0 0 1-8 8H8a8 8 0 0 1-8-8Z"/>
+        <path d="M0 34h118"/>
+        <path d="M44 92l15-36 15 36M50 80h18" stroke-width="4.5" stroke-linecap="round"/>
+      </g>
+      <rect x="784" y="34" width="150" height="148" rx="22" fill="none" stroke="var(--ring)" stroke-width="7"/>
+      <text x="859" y="230" font-size="19" font-weight="600" text-anchor="middle">Applications</text>
+    </svg>
+    <p class="cap">Double-click the zip. Drag Splitwire to Applications, then open it.</p>
+  </section>
+
+  <!-- 2 -->
+  <section class="step">
+    <div class="head"><span class="num">2</span><h2>If macOS warns you</h2><span class="tag">Zip only</span></div>
+    <svg class="art" viewBox="0 0 1032 600">
+      <text x="0" y="26" font-size="22" font-weight="800">macOS 15 or newer</text>
+      <!-- a: the warning, Done -->
+      <g transform="translate(0 50)">
+        <rect width="290" height="220" rx="16" fill="#fff" stroke="#d4d4d8" stroke-width="2" filter="url(#shadow)"/>
+        <use href="#tile" x="117" y="22" width="56" height="56"/>
+        <rect x="40" y="96" width="210" height="10" rx="5" fill="#d4d4d8"/>
+        <rect x="64" y="116" width="162" height="10" rx="5" fill="#e4e4e7"/>
+        <rect x="20" y="152" width="120" height="44" rx="10" fill="none" stroke="#a1a1aa" stroke-width="2"/>
+        <rect x="40" y="170" width="80" height="8" rx="4" fill="#d4d4d8"/>
+        <rect x="150" y="152" width="120" height="44" rx="10" fill="#0a0a0b"/>
+        <text x="210" y="181" font-size="19" font-weight="700" fill="#fff" text-anchor="middle">Done</text>
+        <rect x="140" y="142" width="140" height="64" rx="16" fill="none" stroke="var(--ring)" stroke-width="7"/>
+        <circle cx="282" cy="140" r="20" fill="var(--ring)"/><text x="282" y="148" font-size="22" font-weight="800" text-anchor="middle">1</text>
+      </g>
+      <path d="M306 160h40" fill="none" stroke="#0a0a0b" stroke-width="5" stroke-linecap="round" marker-end="url(#head)"/>
+      <!-- b: System Settings > Privacy & Security > Open Anyway -->
+      <g transform="translate(366 50)">
+        <rect width="360" height="220" rx="16" fill="#fff" stroke="#d4d4d8" stroke-width="2" filter="url(#shadow)"/>
+        <g fill="#d4d4d8"><circle cx="22" cy="22" r="6"/><circle cx="42" cy="22" r="6"/><circle cx="62" cy="22" r="6"/></g>
+        <text x="20" y="66" font-size="16" fill="#6b6b73">System Settings</text>
+        <text x="20" y="94" font-size="22" font-weight="800">Privacy &amp; Security</text>
+        <rect x="20" y="120" width="190" height="10" rx="5" fill="#d4d4d8"/>
+        <rect x="20" y="140" width="150" height="10" rx="5" fill="#e4e4e7"/>
+        <rect x="186" y="164" width="150" height="40" rx="10" fill="#0a0a0b"/>
+        <text x="261" y="191" font-size="18" font-weight="700" fill="#fff" text-anchor="middle">Open Anyway</text>
+        <rect x="176" y="154" width="170" height="60" rx="16" fill="none" stroke="var(--ring)" stroke-width="7"/>
+        <circle cx="354" cy="152" r="20" fill="var(--ring)"/><text x="354" y="160" font-size="22" font-weight="800" text-anchor="middle">2</text>
+      </g>
+      <!-- "Done" doesn't open Settings: how to get there -->
+      <text x="546" y="300" font-size="18" fill="#6b6b73" text-anchor="middle">Apple menu &gt; System Settings &gt;</text>
+      <text x="546" y="324" font-size="18" fill="#6b6b73" text-anchor="middle">Privacy &amp; Security. Scroll down.</text>
+      <path d="M742 160h40" fill="none" stroke="#0a0a0b" stroke-width="5" stroke-linecap="round" marker-end="url(#head)"/>
+      <!-- c: password -->
+      <g transform="translate(802 50)">
+        <rect width="230" height="220" rx="16" fill="#fff" stroke="#d4d4d8" stroke-width="2" filter="url(#shadow)"/>
+        <use href="#key" x="91" y="20" width="48" height="48"/>
+        <rect x="34" y="84" width="162" height="10" rx="5" fill="#e4e4e7"/>
+        <rect x="24" y="114" width="182" height="44" rx="10" fill="none" stroke="#a1a1aa" stroke-width="2"/>
+        <text x="40" y="145" font-size="26" letter-spacing="3">••••••</text>
+        <text x="115" y="192" font-size="17" fill="#6b6b73" text-anchor="middle">Your Mac's password</text>
+        <rect x="14" y="104" width="202" height="64" rx="16" fill="none" stroke="var(--ring)" stroke-width="7"/>
+        <circle cx="222" cy="102" r="20" fill="var(--ring)"/><text x="222" y="110" font-size="22" font-weight="800" text-anchor="middle">3</text>
+      </g>
+
+      <g transform="translate(0 40)">
+      <path d="M0 316h1032" stroke="#e2e2e5" stroke-width="2"/>
+      <text x="0" y="370" font-size="22" font-weight="800">macOS 14</text>
+      <!-- right-click > Open -->
+      <g transform="translate(160 344)">
+        <use href="#tile" x="0" y="20" width="110" height="110"/>
+        <use href="#cursor" x="70" y="80" width="36" height="36"/>
+        <text x="55" y="168" font-size="18" font-weight="600" text-anchor="middle">Splitwire</text>
+        <g transform="translate(128 6)">
+          <rect width="200" height="160" rx="12" fill="#fff" stroke="#d4d4d8" stroke-width="2" filter="url(#shadow)"/>
+          <text x="22" y="44" font-size="21" font-weight="700">Open</text>
+          <rect x="22" y="72" width="120" height="9" rx="4.5" fill="#d4d4d8"/>
+          <rect x="22" y="100" width="90" height="9" rx="4.5" fill="#e4e4e7"/>
+          <rect x="22" y="128" width="130" height="9" rx="4.5" fill="#e4e4e7"/>
+          <rect x="8" y="12" width="184" height="46" rx="10" fill="none" stroke="var(--ring)" stroke-width="7"/>
+          <circle cx="200" cy="35" r="20" fill="var(--ring)"/><text x="200" y="43" font-size="22" font-weight="800" text-anchor="middle">1</text>
+        </g>
+      </g>
+      <text x="160" y="540" font-size="18" fill="#6b6b73">Right-click (or Control-click)</text>
+      <path d="M520 430h60" fill="none" stroke="#0a0a0b" stroke-width="5" stroke-linecap="round" marker-end="url(#head)"/>
+      <g transform="translate(604 344)">
+        <rect width="290" height="180" rx="16" fill="#fff" stroke="#d4d4d8" stroke-width="2" filter="url(#shadow)"/>
+        <use href="#tile" x="121" y="18" width="48" height="48"/>
+        <rect x="40" y="82" width="210" height="10" rx="5" fill="#d4d4d8"/>
+        <rect x="64" y="100" width="162" height="10" rx="5" fill="#e4e4e7"/>
+        <rect x="20" y="124" width="120" height="40" rx="10" fill="none" stroke="#a1a1aa" stroke-width="2"/>
+        <rect x="40" y="140" width="80" height="8" rx="4" fill="#d4d4d8"/>
+        <rect x="150" y="124" width="120" height="40" rx="10" fill="#0a0a0b"/>
+        <text x="210" y="151" font-size="19" font-weight="700" fill="#fff" text-anchor="middle">Open</text>
+        <rect x="140" y="114" width="140" height="60" rx="16" fill="none" stroke="var(--ring)" stroke-width="7"/>
+        <circle cx="282" cy="112" r="20" fill="var(--ring)"/><text x="282" y="120" font-size="22" font-weight="800" text-anchor="middle">2</text>
+      </g>
+      </g>
+    </svg>
+    <p class="cap">First time only. If macOS asks again, click Open Anyway.</p>
+    <p class="cap2">macOS doesn't know this app yet. The one-line installer avoids this.</p>
+  </section>
+
+  <!-- 3 -->
+  <section class="step">
+    <div class="head"><span class="num">3</span><h2>Click the shield</h2></div>
+    <svg class="art" viewBox="0 0 1032 240">
+      <rect x="0" y="0" width="1032" height="236" rx="16" fill="#f4f4f5"/>
+      <!-- menu bar -->
+      <rect x="0" y="0" width="1032" height="64" rx="16" fill="#e7e7ea"/><rect x="0" y="40" width="1032" height="24" fill="#e7e7ea"/>
+      <path d="M0 64h1032" stroke="#d4d4d8" stroke-width="2"/>
+      <g fill="#c4c4c9"><rect x="28" y="24" width="20" height="18" rx="5"/><rect x="72" y="26" width="70" height="12" rx="6"/><rect x="162" y="26" width="50" height="12" rx="6"/><rect x="232" y="26" width="60" height="12" rx="6"/></g>
+      <use href="#wifi" x="610" y="16" width="38" height="32"/>
+      <g fill="none" stroke="#0a0a0b" stroke-width="3.5" stroke-linejoin="round"><rect x="672" y="20" width="42" height="22" rx="6"/><path d="M718 27v8" stroke-linecap="round"/></g>
+      <rect x="677" y="25" width="26" height="12" rx="3" fill="#0a0a0b"/>
+      <use href="#mark" x="748" y="14" width="36" height="36" style="--knock:#e7e7ea"/>
+      <rect x="736" y="5" width="60" height="54" rx="14" fill="none" stroke="var(--ring)" stroke-width="7"/>
+      <text x="900" y="41" font-size="22" font-weight="600" text-anchor="middle">Tue 10:42</text>
+      <!-- pointer from the shield to the panel -->
+      <g transform="translate(626 92)">
+        <rect width="290" height="120" rx="18" fill="#fff" stroke="#e2e2e5" stroke-width="2" filter="url(#shadow)"/>
+        <use href="#tile" x="20" y="18" width="26" height="26"/>
+        <text x="56" y="38" font-size="18" font-weight="800">Splitwire</text>
+        <rect x="20" y="62" width="250" height="40" rx="12" fill="#f2f2f3"/>
+      </g>
+    </svg>
+    <p class="cap">In the menu bar, at the top right of the screen.</p>
+  </section>
+
+  <!-- 4 -->
+  <section class="step">
+    <div class="head"><span class="num">4</span><h2>Get Cloudflare WARP</h2></div>
+    <svg class="art" viewBox="0 0 1032 330">
+      <!-- Splitwire card (Mac): WARP missing -->
+      <g transform="translate(0 6)">
+        <rect width="430" height="316" rx="24" fill="#f2f2f3"/>
+        <rect x="14" y="14" width="402" height="288" rx="20" fill="#fff" stroke="#e2e2e5" stroke-width="1.5"/>
+        <circle cx="66" cy="68" r="26" fill="#6b6b73" fill-opacity=".16"/>
+        <use href="#shield-slash" x="53" y="55" width="26" height="26" style="color:#6b6b73"/>
+        <text x="36" y="140" font-size="26" font-weight="800" letter-spacing="-0.8">Get Cloudflare WARP first</text>
+        <text x="36" y="172" font-size="16" fill="#6b6b73">WARP is a free app from Cloudflare.</text>
+        <text x="36" y="194" font-size="16" fill="#6b6b73">The download is about 180 MB.</text>
+        <rect x="36" y="222" width="358" height="48" rx="24" fill="#0a0a0b"/>
+        <text x="215" y="253" font-size="18" font-weight="700" fill="#fff" text-anchor="middle">Get Cloudflare WARP</text>
+        <rect x="26" y="212" width="378" height="68" rx="34" fill="none" stroke="var(--ring)" stroke-width="7"/>
+      </g>
+      <path d="M452 164h70" fill="none" stroke="#0a0a0b" stroke-width="5" stroke-linecap="round" marker-end="url(#head)"/>
+      <!-- generic password box -->
+      <g transform="translate(560 34)">
+        <rect width="420" height="262" rx="16" fill="#fff" stroke="#d4d4d8" stroke-width="2" filter="url(#shadow)"/>
+        <use href="#key" x="186" y="20" width="48" height="48"/>
+        <rect x="70" y="84" width="280" height="10" rx="5" fill="#d4d4d8"/>
+        <rect x="110" y="104" width="200" height="10" rx="5" fill="#e4e4e7"/>
+        <rect x="60" y="134" width="300" height="46" rx="10" fill="none" stroke="#a1a1aa" stroke-width="2"/>
+        <text x="80" y="167" font-size="26" letter-spacing="3">••••••</text>
+        <text x="210" y="222" font-size="18" fill="#6b6b73" text-anchor="middle">Your Mac's password</text>
+        <rect x="50" y="124" width="320" height="66" rx="16" fill="none" stroke="var(--ring)" stroke-width="7"/>
+      </g>
+    </svg>
+    <p class="cap">Free, about 180 MB. Enter your Mac's password. Finish the installer.</p>
+  </section>
+
+  <!-- 5 -->
+  <section class="step">
+    <div class="head"><span class="num">5</span><h2>Accept WARP's terms</h2></div>
+    <svg class="art" viewBox="0 0 1032 330">
+      <!-- menu bar with the WARP cloud -->
+      <g transform="translate(0 40)">
+        <rect width="400" height="240" rx="16" fill="#f4f4f5" stroke="#d4d4d8" stroke-width="2"/>
+        <rect x="1" y="1" width="398" height="62" rx="15" fill="#e7e7ea"/><rect x="1" y="40" width="398" height="23" fill="#e7e7ea"/>
+        <path d="M0 64h400" stroke="#d4d4d8" stroke-width="2"/>
+        <use href="#cloud" x="116" y="12" width="40" height="40"/>
+        <rect x="104" y="6" width="64" height="52" rx="14" fill="none" stroke="var(--ring)" stroke-width="7"/>
+        <use href="#mark" x="200" y="16" width="32" height="32" style="--knock:#e7e7ea"/>
+        <text x="320" y="41" font-size="21" font-weight="600" text-anchor="middle">Tue 10:42</text>
+        <text x="200" y="130" font-size="18" fill="#6b6b73" text-anchor="middle">Or: Applications &gt;</text>
+        <text x="200" y="156" font-size="18" fill="#6b6b73" text-anchor="middle">Cloudflare WARP</text>
+      </g>
+      <path d="M418 164h70" fill="none" stroke="#0a0a0b" stroke-width="5" stroke-linecap="round" marker-end="url(#head)"/>
+      <!-- generic app window -->
+      <g transform="translate(512 6)">
+        <rect width="512" height="316" rx="16" fill="#fff" stroke="#d4d4d8" stroke-width="2" filter="url(#shadow)"/>
+        <g fill="#d4d4d8"><circle cx="24" cy="24" r="6"/><circle cx="44" cy="24" r="6"/><circle cx="64" cy="24" r="6"/></g>
+        <text x="256" y="31" font-size="18" font-weight="600" text-anchor="middle">Cloudflare WARP</text>
+        <path d="M0 50h512" stroke="#e4e4e7" stroke-width="2"/>
+        <use href="#cloud" x="216" y="62" width="80" height="80"/>
+        <rect x="96" y="160" width="320" height="10" rx="5" fill="#d4d4d8"/>
+        <rect x="126" y="182" width="260" height="10" rx="5" fill="#e4e4e7"/>
+        <rect x="166" y="236" width="180" height="48" rx="24" fill="#0a0a0b"/>
+        <text x="256" y="267" font-size="20" font-weight="700" fill="#fff" text-anchor="middle">Accept</text>
+        <rect x="156" y="226" width="200" height="68" rx="34" fill="none" stroke="var(--ring)" stroke-width="7"/>
+      </g>
+    </svg>
+    <p class="cap">Open Cloudflare WARP. Accept its terms.</p>
+  </section>
+
+  <!-- 6 -->
+  <section class="step">
+    <div class="head"><span class="num">6</span><h2>Turn WARP on, and wait</h2></div>
+    <svg class="art" viewBox="0 0 1032 280">
+      <!-- Splitwire card (Mac): connecting, switch greyed, no Stop -->
+      <g transform="translate(150 6)">
+        <rect width="520" height="262" rx="24" fill="#f2f2f3"/>
+        <rect x="14" y="14" width="492" height="234" rx="20" fill="#fff" stroke="#e2e2e5" stroke-width="1.5"/>
+        <circle cx="66" cy="68" r="31" fill="none" stroke="#0a0a0b" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="48.7 200" transform="rotate(-80 66 68)"/>
+        <circle cx="66" cy="68" r="26" fill="#0a0a0b" fill-opacity=".08"/>
+        <use href="#shield-line" x="53" y="55" width="26" height="26"/>
+        <!-- switch on, greyed while it connects -->
+        <g opacity=".5">
+          <rect x="410" y="53" width="64" height="36" rx="18" fill="#16a34a"/>
+          <circle cx="456" cy="71" r="14" fill="#fff"/>
+        </g>
+        <text x="36" y="140" font-size="30" font-weight="800" letter-spacing="-0.9">Connecting…</text>
+        <text x="36" y="174" font-size="17" fill="#6b6b73">Trying other addresses: 3 of 16. Up to 6 minutes left.</text>
+        <rect x="36" y="200" width="448" height="10" rx="5" fill="#ececee"/>
+        <rect x="36" y="200" width="84" height="10" rx="5" fill="#0a0a0b"/>
+      </g>
+      <g transform="translate(790 50)">
+        <circle cx="60" cy="60" r="54" fill="none" stroke="#0a0a0b" stroke-width="6"/>
+        <path d="M60 26v34l22 14" fill="none" stroke="#0a0a0b" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+        <text x="60" y="160" font-size="22" font-weight="700" text-anchor="middle">up to 7 min</text>
+      </g>
+    </svg>
+    <p class="cap">Wait for "WARP is on". Slow is normal on blocked Wi-Fi.</p>
+    <p class="cap2">If it says it couldn't get through, click Try again. It often works on the 2nd or 3rd try.</p>
+  </section>
+
+  <!-- 7 -->
+  <section class="step">
+    <div class="head"><span class="num">7</span><h2>Only if needed: your phone's hotspot, once</h2></div>
+    <img class="hero-art" src="../hotspot-once-light.png" alt="">
+    <div class="minis">
+      <div class="mini">
+        <span class="letter">a</span>
+        <svg viewBox="0 0 300 170">
+          <use href="#phone" x="26" y="30" width="64" height="116"/>
+          <use href="#waves" x="98" y="48" width="56" height="84" transform="rotate(180 126 90)"/>
+          <use href="#macbook" x="156" y="44" width="134" height="90"/>
+        </svg>
+        <p>Connect to your phone's hotspot</p>
+      </div>
+      <div class="mini">
+        <span class="letter">b</span>
+        <svg viewBox="0 0 300 170">
+          <rect x="0" y="4" width="300" height="88" rx="16" fill="#f0faf3" stroke="#16a34a" stroke-width="2"/>
+          <circle cx="40" cy="48" r="20" fill="#16a34a"/>
+          <path d="M31 48.5l6.5 6.5 12-12.5" fill="none" stroke="#fff" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+          <text x="70" y="55" font-size="20" font-weight="800" letter-spacing="-0.4">Done. WARP is set up.</text>
+          <text x="150" y="118" font-size="17" fill="#6b6b73" text-anchor="middle">or</text>
+          <rect x="44" y="128" width="212" height="40" rx="12" fill="#fff" stroke="#e2e2e5" stroke-width="2"/>
+          <circle cx="71" cy="148" r="13" fill="#16a34a"/>
+          <path d="M65.5 148.5l4 4 7-7.5" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+          <text x="96" y="155" font-size="18" font-weight="800">WARP is on</text>
+        </svg>
+        <p>Do step 4 or 5 again if it failed. Then turn WARP on and wait for one of these.</p>
+      </div>
+      <div class="mini">
+        <span class="letter">c</span>
+        <svg viewBox="0 0 300 170">
+          <use href="#macbook" x="70" y="40" width="160" height="107"/>
+          <use href="#wifi" x="124" y="64" width="52" height="43"/>
+          <circle cx="238" cy="46" r="22" fill="#16a34a"/>
+          <path d="M228 46.5l7 7 13-13.5" fill="none" stroke="#fff" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <p>Back to your usual Wi-Fi. WARP turns on by itself.</p>
+      </div>
+    </div>
+    <p class="cap">Only if step 4 or 5 fails, or Splitwire asks.</p>
+    <p class="cap2">Do steps 4-6 at home the first time to skip this.</p>
+  </section>
+
+  <footer><b>To uninstall:</b> quit Splitwire, then move it to the Trash. It's in Applications, or, if you used the one-line installer, in the Applications folder inside your home folder.</footer>
+</div>
+<script>
+  // make_guide.sh reads this to size the screenshot to the whole page.
+  addEventListener("load", () => document.fonts.ready.then(() => {
+    document.documentElement.dataset.height = Math.ceil(document.documentElement.scrollHeight);
+  }));
+</script>
+</body>
+</html>

@@ -61,6 +61,23 @@ final class Settings {
         get { d.bool(forKey: "wantOn") }
         set { d.set(newValue, forKey: "wantOn") }
     }
+    /// WARP needs its one-time setup on a phone's hotspot (the hotspot card). Kept across
+    /// restarts: the card stays until the setup is done. Only the controller reads and writes
+    /// these, never `AppModel`, so snapshot runs can't touch the real app's settings.
+    var needsHotspot: Bool {
+        get { d.bool(forKey: "warpNeedsHotspot") }
+        set { d.set(newValue, forKey: "warpNeedsHotspot") }
+    }
+    /// How many times in a row the setup step failed while the hotspot card was up.
+    var needsHotspotFailures: Int {
+        get { d.integer(forKey: "warpNeedsHotspotFailures") }
+        set { d.set(newValue, forKey: "warpNeedsHotspotFailures") }
+    }
+    /// The WARP registration ("Device ID") the card is about: a new one clears it.
+    var needsHotspotDevice: String? {
+        get { d.string(forKey: "warpNeedsHotspotDevice") }
+        set { if let newValue { d.set(newValue, forKey: "warpNeedsHotspotDevice") } else { d.removeObject(forKey: "warpNeedsHotspotDevice") } }
+    }
     /// Services whose auto-proxy setting we changed, with what they were before.
     /// Written *before* touching any setting so a crash can always be undone.
     var owned: [String: AutoProxyState] {
@@ -90,8 +107,6 @@ enum Phase: Equatable {
     var isFailed: Bool { if case .failed = self { return true } else { return false } }
 }
 
-/// Everything the popover and Settings window show. Main thread only. The views call the
-/// intent methods at the bottom, which forward to the controller (nil in snapshot mode).
 enum WarpGet: Equatable {
     case idle
     /// Percent done.
@@ -100,6 +115,154 @@ enum WarpGet: Equatable {
     case opened
 }
 
+/// What a WARP job is doing right now. The switch is locked while there is one.
+enum WarpActivity: Equatable {
+    /// The first try (up to `Warp.tryTimeout` s), on the saved address or WARP's own ones.
+    case connecting(saved: Bool, started: Date)
+    /// Address `i` of `n` in the search; `i` is 0 before the first one ("Looking for…").
+    case trying(i: Int, n: Int, started: Date)
+    /// Getting WARP the key it needs on networks that block it ("Finishing WARP's setup…").
+    case finishingSetup
+    /// Turning WARP back on after that step.
+    case reconnecting
+    /// Putting Cloudflare's own setting back when the new one doesn't connect here.
+    case restoringSettings
+    case turningOff
+}
+
+/// Why WARP isn't on, for the card. Two cases are not here: "isn't responding" comes from
+/// `warpStatus == nil`, and the hotspot card from `needsHotspot`.
+enum WarpProblem: Equatable {
+    /// The "Get Cloudflare WARP" download failed. `signIn`: something other than Cloudflare's
+    /// installer came back (a sign-in or block page).
+    case downloadBlocked(signIn: Bool, detail: String)
+    /// WARP's own first-time setup (its terms) isn't done.
+    case notSetUp(detail: String)
+    /// WARP refused to connect for another reason; its own words, if any.
+    case refused(detail: String?)
+    /// The search tried `tried` addresses and none connected.
+    case noAddress(tried: Int)
+    /// WARP didn't come back on after the setup step.
+    case reconnectFailed
+}
+
+/// Good news that stays until the user clicks OK (or starts another WARP action).
+enum WarpNotice: Equatable {
+    /// The one-time setup worked on the hotspot.
+    case setupDone
+    /// WARP came on after a trip to the hotspot (for the download or WARP's terms).
+    case onAfterHotspot
+}
+
+/// Turning WARP on again by itself after the one-time hotspot step. Back on the usual Wi-Fi, WARP
+/// has no address that gets through saved yet, so it sits at "Connecting": Splitwire then runs
+/// the address search for it, at most `attempts` times. In memory only (a restart forgets it).
+/// Armed when "Done. WARP is set up." or "WARP is on" after a hotspot trip shows; disarmed by
+/// any WARP action the user starts, once an attempt ends for good, when WARP stays turned off
+/// some other way (`userOff`), and an hour after it was armed (`expiry`).
+struct WarpResume: Equatable {
+    static let attempts = 2
+    /// How long WARP must have been not connected before an attempt.
+    static let wait: TimeInterval = 30
+    /// How long a plain "Disconnected" (not Splitwire's doing) lasts before Splitwire gives up
+    /// turning WARP on by itself: the user turned it off in WARP's own app or menu.
+    static let userOff: TimeInterval = 30
+    /// How long after arming Splitwire stops turning WARP on by itself.
+    static let expiry: TimeInterval = 60 * 60
+
+    /// Attempts left; 0: not armed.
+    var left = 0
+    /// Splitwire left WARP off (a job after "Done" or an attempt failed), so "Disconnected" is
+    /// ours to fix. Otherwise "Disconnected" means the user turned WARP off: never undone.
+    var offByUs = false
+    /// When WARP was first seen not connected, while armed and with nothing running.
+    var notConnectedSince: Date?
+    /// When WARP was first seen plainly "Disconnected" (not `offByUs`), while armed and with
+    /// nothing running.
+    var userOffSince: Date?
+    /// When it was armed, for `expiry`.
+    var armedAt: Date?
+    /// Armed after the user went to a hotspot for WARP's key ("Done", or WARP on after the
+    /// blocked download or after Turn WARP on said WARP isn't set up): a new WireGuard key is
+    /// kept even where it doesn't connect (`AppModel.keepsSetupKey`). Not after a trip that
+    /// only a terms status seen by the poll started.
+    var keepsKey = false
+
+    var armed: Bool { left > 0 }
+
+    mutating func arm(keepsKey: Bool = false, now: Date = Date()) {
+        self = WarpResume(left: Self.attempts, armedAt: now, keepsKey: keepsKey)
+    }
+    mutating func disarm() { self = WarpResume() }
+
+    /// Why Splitwire stops turning WARP on by itself, from a status read.
+    enum Lapse: Equatable {
+        /// WARP stayed plainly "Disconnected" for `userOff`: turned off some other way.
+        case turnedOff
+        /// `expiry` passed since it was armed.
+        case expired
+    }
+
+    /// One status read, before `due`. Disarms and says why when the resume should stop. Only
+    /// while nothing runs (an attempt in progress ends first). `busy` as for `due`.
+    mutating func lapse(status: String?, busy: Bool, now: Date) -> Lapse? {
+        guard armed, !busy else { userOffSince = nil; return nil }
+        if let armedAt, now.timeIntervalSince(armedAt) >= Self.expiry { disarm(); return .expired }
+        guard status == "Disconnected", !offByUs else { userOffSince = nil; return nil }
+        let since = userOffSince ?? now
+        userOffSince = since
+        guard now.timeIntervalSince(since) >= Self.userOff else { return nil }
+        disarm()
+        return .turnedOff
+    }
+
+    /// One status read. True when an attempt is due (the caller still checks for an IPv4 route).
+    /// `busy`: a WARP job or the WARP download runs.
+    mutating func due(status: String?, busy: Bool, now: Date) -> Bool {
+        if status == "Connected" { offByUs = false } // off after this is the user's doing
+        guard armed, !busy, status != "Connected" else { notConnectedSince = nil; return false }
+        let since = notConnectedSince ?? now
+        notConnectedSince = since
+        guard now.timeIntervalSince(since) >= Self.wait else { return false }
+        return status == "Connecting" || (status == "Disconnected" && offByUs)
+    }
+
+    /// An attempt starts.
+    mutating func fired() {
+        left -= 1
+        notConnectedSince = nil
+    }
+
+    enum Outcome: Equatable {
+        /// WARP is on: done.
+        case succeeded
+        /// Didn't connect; tries again later, nothing shown.
+        case later
+        /// Didn't connect, and that was the last attempt: show the problem.
+        case gaveUp
+        /// WARP has no WireGuard key after all: the hotspot card.
+        case noKey
+    }
+
+    /// An attempt ended (`failure` nil: WARP connected).
+    mutating func ended(_ failure: Warp.Failure?) -> Outcome {
+        guard let failure else { disarm(); return .succeeded }
+        if case .noKey = failure { disarm(); return .noKey }
+        guard left > 0 else { disarm(); return .gaveUp }
+        offByUs = true
+        notConnectedSince = nil
+        return .later
+    }
+}
+
+/// Which way the last test-site check went.
+enum CheckPath: Equatable { case bypass, warp }
+
+/// Open at Login needs attention.
+enum LoginNote: Equatable { case waitingApproval, failed }
+
+/// Everything the popover and Settings window show. Main thread only. The views call the
+/// intent methods at the bottom, which forward to the controller (nil in snapshot mode).
 final class AppModel: ObservableObject {
     @Published var phase: Phase = .off
     /// What the user asked for; the switch shows this while a change is being applied.
@@ -112,15 +275,38 @@ final class AppModel: ObservableObject {
     var session = 0
     @Published var results: [SiteResult] = []
     @Published var lastCheck: Date?
+    @Published var lastCheckPath: CheckPath = .bypass
     @Published var checking = false
     @Published var note: String?
+    /// Times the bypass stopped since launch ("If it keeps stopping…").
+    @Published var bypassFailures = 0
 
     @Published var warpInstalled = Warp.installed
     @Published var warpStatus: String?
+    /// The "reason" next to the status ("Manual", ...), used to spot an unfinished setup.
+    @Published var warpStatusReason: String?
     @Published var warpEndpoint: String?
+    /// WARP's mode ("Warp", "DnsOverHttps", ...); nil until read.
+    @Published var warpMode: String?
     @Published var warpLoaded = false
-    @Published var warpBusy: String?
-    @Published var warpMessage: String?
+    @Published var warpActivity: WarpActivity?
+    @Published var warpProblem: WarpProblem?
+    @Published var warpNotice: WarpNotice?
+    /// The hotspot card is up (mirrors `Settings.needsHotspot`).
+    @Published var needsHotspot = false
+    @Published var needsHotspotFailures = 0
+    /// Why the setup step failed last, for "Technical details" (this session only).
+    @Published var needsHotspotDetail: String?
+    /// The user was sent to a hotspot (for the download or WARP's terms): say when to go back.
+    @Published var hotspotTrip = false
+    /// Splitwire sent the user to a hotspot (the download was blocked, or Turn WARP on said
+    /// WARP isn't set up): a new WireGuard key got there is kept (`keepsSetupKey`). Cleared with
+    /// `hotspotTrip`.
+    @Published var sentToHotspot = false
+    /// Turning WARP on again by itself after the hotspot step (the controller runs it).
+    @Published var warpResume = WarpResume()
+    /// Searches in a row this session that found no address; reset when WARP connects.
+    @Published var noAddressCount = 0
     /// "Get Cloudflare WARP": downloading its installer, or the installer was opened.
     @Published var warpGet: WarpGet = .idle
 
@@ -129,7 +315,7 @@ final class AppModel: ObservableObject {
     @Published var routed = Defaults.routed
     @Published var onlyRouted = false
     @Published var loginEnabled = false
-    @Published var loginMessage: String?
+    @Published var loginNote: LoginNote?
     @Published var validatingFlags = false
     @Published var flagsError: String?
 
@@ -140,13 +326,28 @@ final class AppModel: ObservableObject {
 
     /// WARP is connected (warp-cli says so).
     var warpOn: Bool { warpStatus == "Connected" }
+    /// Connected in a mode that doesn't carry all traffic (DNS only, local proxy).
+    var warpPartly: Bool { warpOn && Warp.fullTunnel(warpMode) == false }
+    /// Connected and carrying all of this Mac's traffic (an unknown mode counts as yes).
+    var warpTunnels: Bool { warpOn && !warpPartly }
     /// WARP's switch position: on while connected, connecting, or a connect job runs.
     var warpWanted: Bool {
-        if let busy = warpBusy { return busy != Controller.disconnecting }
+        if let a = warpActivity { return a != .turningOff }
         return warpStatus == "Connected" || warpStatus == "Connecting"
     }
-    /// Test sites are checked through the bypass when it's on, else directly while WARP is on.
-    var checkable: Bool { phase == .on || warpOn }
+    /// A WireGuard key got at setup is kept even when WireGuard doesn't connect on this network:
+    /// the user was sent to a hotspot for it (the hotspot card, the blocked download, or Turn
+    /// WARP on refused because WARP isn't set up: on a blocking network a fresh WARP can't
+    /// finish its setup, and that card sends the user to the hotspot), also while Splitwire may
+    /// still turn WARP on by itself after that trip. A terms status seen by the poll doesn't
+    /// count (it can come on any network, and there MASQUE goes back). Read when a WARP job starts.
+    var keepsSetupKey: Bool { needsHotspot || sentToHotspot || warpResume.keepsKey }
+    /// The WARP switch (and ⌘T, and the menu item) can be used: locked while a job runs, and
+    /// while WARP doesn't answer.
+    var warpSwitchEnabled: Bool { warpInstalled && warpLoaded && warpActivity == nil && warpStatus != nil }
+    /// Test sites are checked through the bypass when it's on, else directly while WARP carries
+    /// all traffic (never in the clear: see `Controller.check`).
+    var checkable: Bool { phase == .on || warpTunnels }
 
     // Intents
     func setOn(_ on: Bool) { controller?.setWanted(on) }
@@ -157,6 +358,20 @@ final class AppModel: ObservableObject {
     func toggleWarp() { setWarp(!warpWanted) }
     func getWarp() { controller?.getWarp() }
     func warpFind() { controller?.warpFind() }
+    func openWarp() { controller?.openWarpApp() }
+    func openHelp() { controller?.openHelp() }
+    func openLoginItems() { controller?.openLoginItems() }
+    func dismissNotice() { warpNotice = nil }
+    func perform(_ a: WarpCard.Action) {
+        switch a {
+        case .getWarp: getWarp()
+        case .openWarp: openWarp()
+        case .connect: setWarp(true)
+        case .find: warpFind()
+        case .bypassOn: setOn(true)
+        case .dismissNotice: dismissNotice()
+        }
+    }
     func saveFlags(_ text: String) { controller?.saveFlags(text) }
     func saveSites(_ text: String) { controller?.saveSites(text) }
     func saveRouted(_ text: String) { controller?.saveRouted(text) }

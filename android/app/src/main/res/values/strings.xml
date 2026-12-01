@@ -13,98 +13,171 @@
     <string name="headline_warp_on">WARP is on</string>
     <string name="headline_starting">Turning on…</string>
     <string name="headline_stopping">Turning off…</string>
-    <string name="headline_failed">Stopped after an error</string>
     <string name="headline_permission">VPN permission needed</string>
 
-    <string name="sub_off">Traffic goes direct.</string>
-    <string name="sub_starting">Starting the VPN.</string>
-    <string name="sub_stopping">Stopping the VPN.</string>
-    <string name="sub_failed">The VPN is off. Traffic goes direct.</string>
-    <string name="sub_permission">Android asks once before Splitwire can start.</string>
-    <string name="sub_warp_via">via %1$s</string>
-    <string name="sub_warp_all">All traffic goes through Cloudflare.</string>
-    <string name="sub_warp_setup">Tap Agree and turn on below.</string>
-    <string name="sub_warp_no_handshake">Waiting for a handshake…</string>
+    <string name="sub_off">Your internet isn\'t going through WARP.</string>
+    <string name="sub_stopping">Turning WARP off…</string>
+    <string name="sub_permission">Waiting for your OK.</string>
+    <string name="sub_warp_on">Blocked sites and apps should work now.</string>
+    <string name="sub_warp_setup">Tap Agree and turn on below. You only do this once.</string>
+    <string name="sub_warp_no_reply_yet">Waiting for Cloudflare to reply…</string>
+    <string name="sub_start_saved">Trying the saved address. This takes up to %1$d seconds.</string>
+    <string name="sub_start_first">Trying WARP\'s first address. This takes up to %1$d seconds.</string>
+    <string name="sub_start_picked">Trying the address you picked. This takes up to %1$d seconds.</string>
+    <string name="search_looking">Looking for an address that works…</string>
+    <string name="search_trying">Trying other addresses: %1$d of %2$d. %3$s</string>
+    <plurals name="search_minutes_left">
+        <item quantity="one">Up to %1$d minute left.</item>
+        <item quantity="other">Up to %1$d minutes left.</item>
+    </plurals>
+    <string name="search_under_a_minute">Less than a minute left.</string>
+    <string name="stop">Stop</string>
 
     <string name="switch_desc">Turn %1$s on or off</string>
-    <string name="try_again">Try Again</string>
+    <string name="try_again">Try again</string>
+    <string name="try_other_addresses">Try other addresses</string>
+    <string name="open_vpn_settings">Open VPN settings</string>
+    <string name="what_does_this_mean">What does this mean?</string>
+    <string name="technical_details">Technical details: %1$s</string>
     <string name="allow_vpn">Allow VPN</string>
-    <string name="permission_text">Splitwire runs as a VPN on this phone. Android needs your OK once.</string>
-    <string name="permission_denied">VPN permission was not given.</string>
+    <string name="permission_text">Android asks once before WARP can start. Tap Allow VPN, then OK.</string>
+    <string name="permission_denied">You didn\'t allow it. Tap Allow VPN, then OK.</string>
+
+    <!-- Problems (one card each: title, body, optional numbered steps) -->
+    <string name="issue_setup_blocked_title">One-time setup: use mobile data</string>
+    <string name="issue_setup_blocked_body">This network blocks WARP\'s setup. Setup only has to reach Cloudflare once. Your Wi-Fi can stay on.</string>
+    <string-array name="steps_setup_blocked">
+        <item>Make sure mobile data is on.</item>
+        <item>Tap Set up over mobile data.</item>
+        <item>Wait a few seconds. WARP then turns on and tries this Wi-Fi.</item>
+    </string-array>
+    <string name="issue_mobile_data_off_title">Mobile data is off</string>
+    <string name="issue_mobile_data_off_body">Setup needs mobile data for a few seconds.</string>
+    <string-array name="steps_mobile_data_off">
+        <item>Swipe down from the top and turn on Mobile data.</item>
+        <item>Tap Set up over mobile data again.</item>
+        <item>No mobile data? Connect to another Wi-Fi or a friend\'s hotspot for a moment, then tap Try again.</item>
+    </string-array>
+    <string name="issue_no_internet_title">Couldn\'t reach Cloudflare</string>
+    <string name="issue_no_internet_body">Check that this network works. If websites open but this doesn\'t, this network blocks WARP\'s setup: tap Set up over mobile data.</string>
+    <string name="issue_cloudflare_busy_title">Cloudflare is busy</string>
+    <string name="issue_cloudflare_busy_body">Cloudflare didn\'t accept the setup right now. Wait a few minutes and try again.</string>
+    <string name="issue_mobile_setup_failed_title">Mobile data couldn\'t reach Cloudflare either</string>
+    <string name="issue_mobile_setup_failed_body">Wait a moment and tap Set up over mobile data again. Or connect to another Wi-Fi or a friend\'s hotspot for a moment, then tap Try again.</string>
+    <string name="issue_setup_other_title">WARP\'s setup didn\'t finish</string>
+    <string name="issue_setup_other_body">Try again in a moment.</string>
+    <string name="issue_address_blocked_title">This network blocks WARP\'s address</string>
+    <string name="issue_address_blocked_body">Splitwire can try other addresses. This takes up to about 3 minutes. Keep Splitwire open while it tries.</string>
+    <string name="issue_none_answered_title">No address answered</string>
+    <string name="issue_none_answered_body">This network may block WARP. Splitwire can try addresses one by one. This takes up to about 3 minutes. Keep Splitwire open while it tries. Or use mobile data.</string>
+    <string name="issue_all_blocked_title">WARP couldn\'t get through on this network</string>
+    <string name="issue_all_blocked_body">Splitwire tried the usual addresses and none got through. Try again later, or use mobile data or another Wi-Fi.</string>
+    <string name="issue_no_replies_title">WARP isn\'t getting replies</string>
+    <string name="issue_no_replies_body">Cloudflare hasn\'t replied for 3 minutes. This network may be blocking WARP now.</string>
+    <string name="issue_no_route_title">WARP can\'t reach the internet on this network right now</string>
+    <string name="issue_no_route_body">Wait a moment, or switch between Wi-Fi and mobile data.</string>
+    <string name="issue_other_vpn_title">Another VPN app is in the way</string>
+    <string name="issue_other_vpn_body">Android runs only one VPN at a time.</string>
+    <string-array name="steps_other_vpn">
+        <item>Tap Open VPN settings.</item>
+        <item>Turn off \"Always-on VPN\" for the other app.</item>
+        <item>Come back and tap Try again.</item>
+    </string-array>
+    <string name="issue_not_set_up_title">Set up WARP first</string>
+    <string name="issue_not_set_up_body">Tap Agree and turn on below. You only do this once.</string>
+    <string name="issue_keep_open_title">WARP stopped when you left Splitwire</string>
+    <string name="issue_keep_open_body">Android only lets WARP start while Splitwire is on screen. Keep Splitwire open, then tap Try again.</string>
+    <string name="issue_pick_blocked_title">That address is blocked on this network</string>
+    <string name="issue_pick_blocked_body">WARP went back to the address that works.</string>
+    <string name="issue_pick_blocked_both_body">WARP couldn\'t go back either. Tap Try other addresses.</string>
+    <string name="issue_test_failed_title">Couldn\'t test the addresses. Try again in a moment.</string>
+    <string name="issue_internal_title">WARP couldn\'t start</string>
+    <string name="issue_internal_body">Try again. If it keeps happening, reinstall Splitwire.</string>
 
     <!-- Test sites -->
     <string name="test_sites">Test sites</string>
     <string name="check_now">Check now</string>
     <string name="just_now">just now</string>
-    <string name="seconds_ago">%1$d s ago</string>
+    <plurals name="seconds_ago">
+        <item quantity="one">%1$d second ago</item>
+        <item quantity="other">%1$d seconds ago</item>
+    </plurals>
     <string name="minutes_ago">%1$d min ago</string>
     <string name="hours_ago">%1$d h ago</string>
-    <string name="sites_hint_off">Turn WARP on to check which of these open.</string>
-    <string name="short_reset">reset</string>
-    <string name="short_timeout">timed out</string>
-    <string name="short_no_route">no route</string>
-    <string name="short_dns">no DNS</string>
+    <string name="checked_through_warp">Checked through WARP · %1$s</string>
+    <string name="sites_hint_off">Turn WARP on to check these.</string>
     <string name="verdict_open">Open</string>
     <string name="verdict_blocked">Blocked</string>
-    <string name="verdict_unreachable">Unreachable</string>
+    <string name="reason_no_answer">No answer</string>
+    <string name="reason_connection_cut">Connection cut</string>
+    <string name="reason_name_not_found">Name not found</string>
+    <string name="reason_no_connection">Couldn\'t connect</string>
+    <string name="reason_bad_reply">Unexpected reply</string>
+    <string name="site_show_reason">Show why</string>
 
     <!-- WARP card -->
     <string name="warp_title">Cloudflare WARP</string>
-    <string name="warp_terms_text">WARP sends all traffic through Cloudflare. Splitwire registers a free WARP device for this phone, with no account. By turning it on you agree to Cloudflare\'s\u0020</string>
+    <string name="warp_terms_text">WARP opens blocked sites and apps through Cloudflare. Splitwire sets up free WARP for this phone. No account needed. By turning it on you agree to Cloudflare\'s\u0020</string>
     <string name="warp_terms_link">terms</string>
     <string name="warp_terms_url" translatable="false">https://www.cloudflare.com/application/terms/</string>
     <string name="warp_agree_turn_on">Agree and turn on</string>
-    <string name="warp_setting_up">Setting up…</string>
-    <string name="mobile_data_title">This network blocks WARP\'s setup</string>
-    <string name="mobile_data_body">Setup only has to reach Cloudflare once. Do it over mobile data (Wi-Fi can stay on). After that, WARP works on this Wi-Fi too.</string>
+    <string name="warp_setting_up">Setting up WARP…</string>
+    <string name="warp_setting_up_mobile">Setting up over mobile data…</string>
     <string name="mobile_data_button">Set up over mobile data</string>
     <string name="mobile_data_picture">Wi-Fi is blocked from Cloudflare; mobile data gets through.</string>
     <string name="warp_connected">Connected</string>
     <string name="warp_connecting">Connecting</string>
+    <string name="warp_no_reply">No reply</string>
+    <string name="warp_waiting_ok">Waiting for your OK</string>
     <string name="warp_ready">Ready</string>
-    <string name="warp_endpoint">Endpoint %1$s</string>
-    <string name="warp_endpoint_default">Default endpoint (may be blocked here)</string>
-    <string name="warp_handshake">Last handshake %1$s</string>
-    <string name="warp_no_handshake">No handshake yet</string>
+    <string name="warp_endpoint">Address %1$s</string>
+    <string name="warp_endpoint_default">No address saved yet</string>
     <string name="warp_ready_detail">Turn WARP on with the switch above.</string>
-    <string name="warp_find">Search one by one</string>
-    <string name="warp_test">Test endpoints</string>
-    <string name="warp_test_hint">Pings WARP\'s addresses from this network and lists the fastest. Tap one to connect through it.</string>
-    <string name="warp_test_hint_on">Pings WARP\'s addresses from this network and lists the fastest. WARP pauses for a few seconds while it tests.</string>
+    <string name="warp_test">Test addresses</string>
+    <string name="warp_test_hint">If WARP won\'t connect on this network, this finds which addresses answer. It takes a few seconds.</string>
+    <string name="warp_test_hint_on">If WARP won\'t connect on this network, this finds which addresses answer. It takes a few seconds. (While WARP is on, it pauses for those seconds.)</string>
+    <string name="warp_testing">Testing %1$d addresses…</string>
     <string name="warp_via">Using %1$s</string>
     <string name="via_wifi">Wi-Fi</string>
     <string name="via_mobile">mobile data</string>
     <string name="via_ethernet">Ethernet</string>
     <string name="via_other">another network</string>
-    <string name="warp_no_route">WARP\'s packets can\'t leave this network right now: %1$s</string>
     <string name="endpoints_title">Fastest from this network</string>
-    <string name="endpoints_answered">%1$d of %2$d answered</string>
-    <string name="endpoints_hint">Round trip to each address. Lower is faster. Tap one to use it.</string>
+    <string name="endpoints_answered">%1$d of %2$d addresses answered</string>
+    <string name="endpoints_hint">Lower is faster. Tap one to use it.</string>
     <string name="endpoint_ms">%1$d ms</string>
     <string name="endpoint_silent">No answer</string>
     <string name="endpoint_in_use">In use</string>
     <string name="endpoint_saved">Saved</string>
-    <string name="endpoint_use">connect through this endpoint</string>
+    <string name="endpoint_use">Use this address</string>
+
+    <!-- Quick Settings tile -->
+    <string name="tile_turning_on">Turning on…</string>
+    <string name="tile_turning_off">Turning off…</string>
+    <string name="tile_failed">Tap to try again</string>
+    <string name="tile_permission">Needs permission</string>
+    <string name="tile_on">WARP on</string>
+    <string name="tile_off">WARP off</string>
+    <string name="tile_no_reply">No reply</string>
 
     <!-- Updates -->
-    <string name="update_available">Splitwire %1$s is out.</string>
+    <string name="update_available">A new version of Splitwire (%1$s) is ready.</string>
     <string name="update_download">Download</string>
     <string name="update_dismiss">Hide until the next version</string>
     <string name="update_checks">Check for updates</string>
     <string name="update_checks_detail">Once a day, asks GitHub for the newest release. Nothing about you is sent, but GitHub sees your IP address.</string>
 
     <!-- Settings -->
-    <string name="apply">Apply</string>
     <string name="sites_info">Checked through WARP every 90 seconds. Use sites that are blocked on this network. One per line.</string>
     <plurals name="entries">
         <item quantity="one">%1$d entry</item>
         <item quantity="other">%1$d entries</item>
     </plurals>
-    <string name="restore_defaults">Defaults</string>
-    <string name="revert">Revert</string>
+    <string name="restore_defaults">Reset to defaults</string>
+    <string name="revert">Undo changes</string>
     <string name="save">Save</string>
     <string name="excluded_apps">Excluded apps</string>
-    <string name="excluded_info">These apps skip the VPN and connect directly, for example banking apps.</string>
+    <string name="excluded_info">These apps don\'t use WARP, for example banking apps.</string>
     <plurals name="excluded_count">
         <item quantity="one">%1$d app excluded</item>
         <item quantity="other">%1$d apps excluded</item>
@@ -116,7 +189,7 @@
     <string name="no_apps_match">No apps match.</string>
     <string name="about">About</string>
     <string name="version">Version %1$s</string>
-    <string name="about_text">Cloudflare WARP over WireGuard, with an endpoint that gets past IP blocks.</string>
+    <string name="about_text">Gets Cloudflare WARP working on networks that block it, like campus or office Wi-Fi.</string>
     <string name="github">Source on GitHub</string>
     <string name="github_url" translatable="false">https://github.com/arpanz/Splitwire</string>
     <string name="shortcuts">Shortcuts</string>
@@ -129,16 +202,16 @@
     <string name="home_title">Home screen</string>
     <string name="home_detail">A one-tap WARP switch on your home screen. Long-press the app icon for on and off too.</string>
     <string name="home_add">Add</string>
-    <string name="home_unsupported">Your launcher can\'t pin shortcuts. Long-press the app icon instead.</string>
+    <string name="home_unsupported">Your home screen can\'t add this shortcut. Long-press the app icon instead.</string>
     <string name="shortcut_on_short">Turn on</string>
     <string name="shortcut_on_long">Turn WARP on</string>
     <string name="shortcut_off_short">Turn off</string>
     <string name="shortcut_off_long">Turn WARP off</string>
     <string name="shortcut_toggle_short">WARP</string>
     <string name="shortcut_toggle_long">Turn WARP on or off</string>
-    <string name="sites_summary">%1$d / %2$d open</string>
+    <string name="sites_summary">%1$d of %2$d open</string>
     <string name="sites_summary_off">Off</string>
     <string name="sites_checking">Checking</string>
-    <string name="chip_handshake">Handshake %1$s</string>
+    <string name="chip_last_reply">Last reply %1$s</string>
     <string name="expand">Show or hide</string>
 </resources>

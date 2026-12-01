@@ -4,11 +4,14 @@
    for the sites card the cards above move up into the new space. */
 
 html, body { height: 100%; overflow: hidden; }
-body { display: flex; flex-direction: column; justify-content: flex-end; }
+/* A tall card on a small screen: the window is capped at the work area, so the page scrolls
+   (the auto margin keeps the content at the bottom without making its top unreachable). */
+body { display: flex; flex-direction: column; overflow-x: hidden; overflow-y: auto; }
 
 #root {
   width: 360px;
   flex: none;
+  margin-top: auto;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -125,6 +128,7 @@ body { display: flex; flex-direction: column; justify-content: flex-end; }
   font-weight: 800;
   letter-spacing: -0.03em;
 }
+.headline.long { font-size: 21px; line-height: 26px; letter-spacing: -0.02em; }
 .subline {
   margin-top: 3px;
   font-size: 13px;
@@ -134,28 +138,161 @@ body { display: flex; flex-direction: column; justify-content: flex-end; }
 }
 .subline > .swap { overflow-wrap: anywhere; }
 
-.get-warp { margin-top: 14px; width: 100%; min-height: 40px; font-size: 14px; }
+/* ---------- The WARP card: steps, picture, buttons, "What does this mean?" ---------- */
 
-.hero-foot {
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px solid var(--hairline);
+.subline:empty, .subline:has(> .swap:only-child:empty) { display: none; }
+.hero.good {
+  background: color-mix(in srgb, var(--green) calc(var(--tint) * 100%), var(--card));
+  border-color: color-mix(in srgb, var(--green) 30%, var(--hairline));
 }
-.foot-row { display: flex; align-items: center; gap: 10px; }
-.endpoint { flex: 1; min-width: 0; }
-.endpoint-label { font-size: 11px; line-height: 14px; color: var(--text-2); }
-.endpoint-value {
-  font-size: 12px;
-  line-height: 16px;
+.orb.partly { --c: var(--amber); }
+.orb.partly::before { background: color-mix(in srgb, var(--amber) calc(var(--tint) * 100%), var(--card)); }
+
+.warp-card:empty { display: none; }
+.card-note {
+  margin: 10px 0 0;
+  font-size: 12.5px;
+  line-height: 17px;
   font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
-.endpoint-note { font-size: 11px; line-height: 15px; color: var(--text-2); margin-top: 8px; }
-.endpoint-note:empty { display: none; }
-#warp-banner:not(:empty) { margin-top: 12px; }
+.pic { display: block; margin: 12px auto 0; max-width: 272px; }
+.pic img { display: block; width: 100%; height: auto; }
+.pic .dark { display: none; }
+html.dark .pic .light { display: none; }
+html.dark .pic .dark { display: block; }
+.pic.small { float: right; width: 96px; margin: 0 0 4px 10px; }
+
+.steps {
+  list-style: none;
+  counter-reset: step;
+  margin: 14px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.steps > li {
+  counter-increment: step;
+  position: relative;
+  padding-left: 30px;
+  min-height: 20px;
+  font-size: 13px;
+  line-height: 18px;
+}
+.steps > li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  top: -1px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--text);
+  background: var(--raised);
+  font-variant-numeric: tabular-nums;
+}
+.steps > li.current::before { background: var(--inverse); color: var(--inverse-text); }
+.steps > li.current > .step-text { font-weight: 600; }
+.steps > li.with-pic::after { content: ""; display: block; clear: both; }
+
+.card-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.card-actions .btn { min-height: 36px; }
+.card-actions .btn.wide { flex: 1; }
+.card-actions .link { margin-left: 2px; }
+
+.more { margin-top: 12px; font-size: 12px; line-height: 16px; color: var(--text-2); }
+.more > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  list-style: none;
+  font-weight: 600;
+  color: var(--text-2);
+  border-radius: 6px;
+}
+.more > summary::-webkit-details-marker { display: none; }
+.more > summary:hover { color: var(--text); }
+.more > summary svg.i { width: 13px; height: 13px; transition: transform 0.3s var(--spring); }
+.more[open] > summary svg.i { transform: rotate(180deg); }
+.more > p { margin: 6px 0 0; }
+.more > p.tech {
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 15px;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+  cursor: text;
+}
+html.kbd .more > summary:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+
+/* Text buttons: Stop, Try other addresses. */
+.link {
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 18px;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  white-space: nowrap;
+}
+.link:hover { background: var(--raised); }
+html.kbd .link:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
+
+/* Waiting: a bar (i of n, or moving), the activity line, and Stop. */
+#live-slot:not(:empty) { margin-top: 12px; }
+.steps .live { margin-top: 6px; }
+.live-text { font-size: 12px; line-height: 16px; color: var(--text-2); margin-bottom: 6px; }
+.live-text:empty { display: none; }
+.live-row { display: flex; align-items: center; gap: 10px; min-height: 22px; }
+.bar {
+  position: relative;
+  flex: 1;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--raised);
+  overflow: hidden;
+}
+.bar > span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--p, 0%);
+  border-radius: inherit;
+  background: var(--text);
+  transition: width 0.6s var(--ease-out);
+}
+.bar.moving > span { width: 34%; animation: bar-slide 1.5s ease-in-out infinite; }
+@keyframes bar-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}
+
+/* The switch while Splitwire connects: locked, with a padlock on the thumb. */
+.switch.locked:disabled { opacity: 0.7; }
+.switch.locked::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  top: calc((var(--h) - 12px) / 2);
+  left: calc((var(--h) - 12px) / 2);
+  width: 12px;
+  height: 12px;
+  background: #6b6b73;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M3.5 5V3.8a2.5 2.5 0 0 1 5 0V5' fill='none' stroke='black' stroke-width='1.4'/%3E%3Crect x='2.2' y='5' width='7.6' height='5.6' rx='1.3'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M3.5 5V3.8a2.5 2.5 0 0 1 5 0V5' fill='none' stroke='black' stroke-width='1.4'/%3E%3Crect x='2.2' y='5' width='7.6' height='5.6' rx='1.3'/%3E%3C/svg%3E") center / contain no-repeat;
+  transition: transform 0.5s var(--spring);
+}
+.switch.locked[aria-checked="true"]::before { transform: translateX(calc(var(--w) - var(--h))); }
 
 /* ---------- Bypass card ---------- */
 
@@ -172,6 +309,11 @@ body { display: flex; flex-direction: column; justify-content: flex-end; }
 #busy { display: flex; }
 #banners { display: flex; flex-direction: column; gap: 8px; }
 #banners:not(:empty) { margin-top: 10px; }
+#banners .problem { padding: 2px 2px 0; }
+#banners .problem-title { font-family: var(--font-display); font-size: 14px; line-height: 18px; font-weight: 700; color: var(--red); }
+#banners .problem-body { font-size: 12.5px; line-height: 17px; color: var(--text); margin-top: 3px; }
+#banners .problem .card-actions { margin-top: 10px; }
+#banners .problem .more { margin-top: 10px; }
 
 /* Status lights */
 .dot {
@@ -314,4 +456,5 @@ body { display: flex; flex-direction: column; justify-content: flex-end; }
 
 @media (prefers-reduced-motion: reduce) {
   .orb.on .orb-glow, .orb.busy .orb-arc, .dot.pending { animation: none !important; }
+  .bar.moving > span { animation: none !important; transform: none; }
 }

@@ -122,7 +122,7 @@ jobs:
         run: |
           $stage = "$PWD/package/Splitwire"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item target/release/Splitwire.exe, dist/ciadpi.exe, dist/LICENSE-ByeDPI.txt, README-Windows.txt -Destination $stage
+          Copy-Item target/release/Splitwire.exe, dist/ciadpi.exe, dist/LICENSE-ByeDPI.txt, README-Windows.txt, 'Start here.png' -Destination $stage
           Copy-Item ../LICENSE -Destination "$stage/LICENSE.txt"
           $zip = "$PWD/package/Splitwire-windows-x64.zip"
           Compress-Archive -Path "$stage/*" -DestinationPath $zip -Force
@@ -148,7 +148,7 @@ jobs:
           $exe = Join-Path $env:SPLITWIRE_DIR 'Splitwire.exe'
           function Running { @(Get-Process -Name Splitwire -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }) }
           & ../install.ps1
-          foreach ($f in 'Splitwire.exe', 'ciadpi.exe', 'README-Windows.txt') {
+          foreach ($f in 'Splitwire.exe', 'ciadpi.exe', 'README-Windows.txt', 'Start here.png') {
             if (-not (Test-Path (Join-Path $env:SPLITWIRE_DIR $f))) { throw "missing $f" }
           }
           if (-not (Test-Path (Join-Path ([Environment]::GetFolderPath('Programs')) 'Splitwire.lnk'))) { throw 'no Start menu shortcut' }

@@ -9,7 +9,7 @@
 </head>
 <body>
   <div id="root">
-    <!-- Cloudflare WARP: the main switch. -->
+    <!-- Cloudflare WARP: the main switch. One state, one card: the headline is its title. -->
     <section class="card hero" id="hero">
       <div class="hero-top">
         <div class="orb" id="orb" aria-hidden="true">
@@ -23,32 +23,30 @@
       </div>
       <h1 class="headline swapper" id="headline" aria-live="polite"></h1>
       <div class="subline swapper" id="subline"></div>
-      <button class="btn primary get-warp" id="get-warp" data-action="get-warp" hidden></button>
-      <div class="hero-foot" id="hero-foot" hidden>
-        <div class="foot-row">
-          <div class="endpoint">
-            <div class="endpoint-label">Endpoint</div>
-            <div class="endpoint-value" id="endpoint"></div>
-          </div>
-          <button class="btn small" data-action="warp-find" id="warp-find"
-                  title="Tries WARP endpoints over WireGuard until one connects. Can take a few minutes.">Find a working endpoint</button>
+      <div id="live-slot"></div>
+      <div class="warp-card" id="warp-card"></div>
+      <!-- Progress and Stop: in the hero, or under step 2 of the hotspot card. -->
+      <div class="live" id="warp-live" hidden>
+        <div class="live-text" id="live-text"></div>
+        <div class="live-row">
+          <div class="bar" id="live-bar"><span></span></div>
+          <button class="link" id="warp-stop" data-action="warp-stop"
+                  title="Stops trying. WARP stays off.">Stop</button>
         </div>
-        <div class="endpoint-note" id="endpoint-note"></div>
       </div>
-      <div id="warp-banner"></div>
     </section>
 
-    <!-- ByeDPI: the SNI bypass, secondary. -->
+    <!-- The bypass (ByeDPI): for websites blocked by name, secondary. -->
     <section class="card bypass" id="bypass">
       <div class="bypass-row">
         <span class="dot" id="bypass-dot"></span>
         <div class="bypass-text">
-          <div class="card-title">Bypass (ByeDPI)</div>
+          <div class="card-title">Bypass</div>
           <div class="card-line swapper" id="bypass-line"></div>
         </div>
         <span id="busy" hidden></span>
-        <button class="switch small" id="bypass-switch" role="switch" aria-checked="false" aria-label="Bypass (ByeDPI)"
-                title="Turn the bypass on or off (Ctrl+B)"></button>
+        <button class="switch small" id="bypass-switch" role="switch" aria-checked="false" aria-label="Bypass"
+                title="Opens websites this network blocks by name. Not for apps or games. (Ctrl+B)"></button>
       </div>
       <div id="banners"></div>
     </section>
@@ -67,13 +65,14 @@
           <div class="sites-foot">
             <span class="via" id="via"></span>
             <span id="check-busy" hidden></span>
-            <button class="icon-btn" id="refresh" title="Check now (Ctrl+R)" aria-label="Check now"></button>
+            <button class="icon-btn" id="refresh" title="Check test sites now (Ctrl+R)" aria-label="Check test sites now"></button>
           </div>
         </div>
       </div>
     </section>
 
     <footer class="foot">
+      <button class="foot-btn" data-action="help" title="Opens the picture guide (works offline)"></button>
       <button class="foot-btn" data-action="settings" title="Settings (Ctrl+,)"></button>
       <button class="foot-btn" data-action="log" title="Open the log"></button>
       <span class="spacer"></span>

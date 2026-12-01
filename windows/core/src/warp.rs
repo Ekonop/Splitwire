@@ -118,17 +118,23 @@ pub fn tunnelling() -> bool {
     status().as_deref() == Some("Connected") && full_tunnel(settings().1.as_deref())
 }
 
-/// What warp-cli said when it last refused to connect (for example: WARP isn't set up yet).
-/// Taken by the controller to show instead of its generic message.
-static REFUSAL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// Seconds Splitwire gives WARP to connect on one address (the first try, and each try of the
+/// search). The panel's time estimates are computed from it (plus the controller's
+/// `TRY_OVERHEAD_S` for the rest of a try).
+/// 18: on a slow campus link (about 1.3 s round trips) a working address can take more than
+/// 14 s to connect.
+pub const TRY_SECONDS: u32 = 18;
+/// Addresses the search tries at most.
+pub const MAX_TRIES: usize = 16;
 
-/// Asks WARP to connect. False if warp-cli refused; `take_refusal` then has its words.
-pub fn connect() -> bool {
+/// Asks WARP to connect. Err(what warp-cli said) if it refused (for example: WARP isn't set
+/// up yet), for the panel's "Technical details" and the log.
+pub fn connect() -> Result<(), String> {
     let (code, out) = cmd(&["connect"]);
     if code == 0 {
-        return true;
+        return Ok(());
     }
-    let mut why = out.trim().to_string();
+    let mut why = one_line(&out);
     if why.is_empty() {
         why = "warp-cli connect failed".into();
     }
@@ -136,21 +142,28 @@ pub fn connect() -> bool {
         why.push('.');
     }
     crate::log!("warp-cli connect failed: {why}");
-    *REFUSAL.lock().unwrap_or_else(|e| e.into_inner()) = Some(why);
-    false
+    Err(why)
 }
 
-/// The user-facing message for the last refusal, if any (and clears it).
-pub fn take_refusal() -> Option<String> {
-    REFUSAL.lock().unwrap_or_else(|e| e.into_inner()).take().map(|why| {
-        format!("WARP said: {why} If you haven't yet, open the Cloudflare WARP app once and accept its terms. If its setup can't reach Cloudflare on this network, do that once on your phone's hotspot.")
-    })
+/// A refusal that means WARP's first-time setup (its terms) isn't done.
+pub fn refusal_needs_setup(why: &str) -> bool {
+    let why = why.to_ascii_lowercase();
+    why.contains("registration") || why.contains("terms")
 }
+
+/// A status other than Connected, Connecting or Disconnected that says WARP isn't set up yet
+/// (for example "RegistrationMissing"). Unverified on a fresh install: anything else shows as off.
+pub fn status_needs_setup(status: &str) -> bool {
+    !matches!(status, "Connected" | "Connecting" | "Disconnected") && status.to_ascii_lowercase().contains("registration")
+}
+
 pub fn disconnect() { cmd(&["disconnect"]); }
 
-/// Waits up to `seconds` for "Connected"; gives up early (false) once `stop()` is true.
+/// Waits up to `seconds` for "Connected" (by the clock: the status reads take time too);
+/// gives up early (false) once `stop()` is true.
 pub fn wait_connected(seconds: u32, stop: &dyn Fn() -> bool) -> bool {
-    for _ in 0..seconds.saturating_mul(2) {
+    let end = std::time::Instant::now() + Duration::from_secs(u64::from(seconds));
+    while std::time::Instant::now() < end {
         if stop() {
             return false;
         }
@@ -162,6 +175,18 @@ pub fn wait_connected(seconds: u32, stop: &dyn Fn() -> bool) -> bool {
     // One last look: a connection that came up while the last status was being read counts
     // (else the caller tears down a tunnel that just worked).
     !stop() && status().as_deref() == Some("Connected")
+}
+
+/// This PC has a way to WARP's IPv4 addresses (a hotspot with IPv6 only, or no network, has
+/// none). A UDP socket is pointed at one, which sends nothing. Only "network unreachable" (or
+/// "host unreachable") counts as no route; anything else, the check included, counts as one.
+pub fn ipv4_route() -> bool {
+    use std::io::ErrorKind;
+    let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") else { return true };
+    match sock.connect("188.114.97.1:854") {
+        Ok(()) => true,
+        Err(e) => !matches!(e.kind(), ErrorKind::NetworkUnreachable | ErrorKind::HostUnreachable),
+    }
 }
 
 /// Disconnects and waits up to `seconds` for WARP to say so; asks once more if it doesn't.
@@ -265,24 +290,6 @@ fn version() -> Option<String> {
     out.split_whitespace().find(|w| w.chars().next().is_some_and(|c| c.is_ascii_digit())).map(str::to_string)
 }
 
-/// The message for the WARP action running now, if it fails: WARP can't use WireGuard (no
-/// WireGuard key, or it dialed MASQUE although set to WireGuard), or `set_job_message`. Taken
-/// by the controller to show instead of its generic message.
-static NOT_WIREGUARD: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-
-fn not_wireguard_message(version: Option<&str>) -> String {
-    let which = version.map(|v| format!(" ({v})")).unwrap_or_default();
-    // Reached only when the key doesn't read as a MASQUE one (`ensure_wireguard_key` handles
-    // that cause) and WARP still dials MASQUE: the cause is unknown, so no remedy is offered.
-    format!("Cloudflare WARP{which} is set to WireGuard but keeps trying MASQUE, which doesn't get through here, so other endpoints won't help. The log has the details.")
-}
-
-/// The message for a WARP that can't use WireGuard: no WireGuard key, or it dialed MASQUE
-/// anyway (and clears it).
-pub fn take_not_wireguard() -> Option<String> {
-    NOT_WIREGUARD.lock().unwrap_or_else(|e| e.into_inner()).take()
-}
-
 // -- The registration's key ----------------------------------------------------------------
 //
 // A WARP registration made while MASQUE was the default (new installs since late 2025) holds an
@@ -328,33 +335,86 @@ fn key_kind() -> Option<KeyKind> {
     parse_key_kind(&out)
 }
 
+/// WARP's key reads as a WireGuard one (false when it is a MASQUE one or can't be read).
+pub fn key_is_wireguard() -> bool {
+    key_kind() == Some(KeyKind::WireGuard)
+}
+
+/// The registration's Device ID, if `warp-cli registration show` gives one.
+pub fn device_id() -> Option<String> {
+    let (code, out) = cmd(&["registration", "show"]);
+    if code != 0 {
+        return None;
+    }
+    parse_device_id(&out)
+}
+
+/// Whether the one-time hotspot setup is still needed, from `warp-cli registration show` and
+/// `warp-cli settings`. Some(false): the protocol is no longer WireGuard (reset by the user;
+/// read first, so it counts even when there is no registration to read), the key reads as a
+/// WireGuard one, or the registration is another one than `device`. Some(true): the key still
+/// reads as a MASQUE one. None: can't tell.
+fn hotspot_needed(registration: Option<&str>, settings: &str, device: Option<&str>) -> Option<bool> {
+    if let Some(p) = parse_protocol(settings) {
+        if !p.eq_ignore_ascii_case("WireGuard") {
+            return Some(false);
+        }
+    }
+    let reg = registration?;
+    if let (Some(saved), Some(now)) = (device, parse_device_id(reg)) {
+        if saved != now {
+            return Some(false);
+        }
+    }
+    match parse_key_kind(reg) {
+        Some(KeyKind::WireGuard) => Some(false),
+        Some(KeyKind::Masque) => Some(true),
+        None => None,
+    }
+}
+
+/// `hotspot_needed` on WARP as it is now. Two warp-cli calls: only after a WARP job or when the
+/// panel opens, never on the status poll.
+pub fn hotspot_still_needed(device: Option<&str>) -> Option<bool> {
+    let (code, reg) = cmd(&["registration", "show"]);
+    let settings = cmd(&["settings"]).1;
+    hotspot_needed(if code == 0 { Some(reg.as_str()) } else { None }, &settings, device)
+}
+
 /// True if `warp-cli settings` says the tunnel protocol is WireGuard.
 pub fn protocol_is_wireguard() -> bool {
     parse_protocol(&cmd(&["settings"]).1).is_some_and(|p| p.eq_ignore_ascii_case("WireGuard"))
 }
 
-fn no_key_message(why: &str) -> String {
-    format!("WARP's key only works with MASQUE, and WARP couldn't get a WireGuard key ({why}). Join another network once (your phone's hotspot) and turn WARP off and on in Splitwire there: it gets the key, and WARP can then use WireGuard here.")
+/// What `ensure_wireguard_key` did.
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub enum KeyStep {
+    /// Nothing done: no MASQUE key, the key can't be read, or WARP refused WireGuard (as on a
+    /// managed profile: then the search's own checks apply).
+    NotNeeded,
+    /// Re-keyed: the key no longer reads as a MASQUE one.
+    Rekeyed,
+    /// The key is still a MASQUE one, and getting a new one failed (this network blocks
+    /// Cloudflare's API, usually). The detail is for "Technical details" and the log.
+    Failed(String),
 }
 
 /// Makes sure WARP has a WireGuard key, re-keying (protocol set to WireGuard first) if it has a
-/// MASQUE one. Ok(false): nothing done (no MASQUE key, the key can't be read, or WARP refused
-/// WireGuard, as on a managed profile: then the search's own checks apply); Ok(true): re-keyed.
-/// Err: the key is still a MASQUE one; the message for the user is also kept for
-/// `take_not_wireguard`. Leaves WARP disconnected when it re-keys. Only ever called when WARP
-/// is (about to be) set to WireGuard, where a MASQUE key is the broken state: someone who chose
-/// WireGuard themselves with such a key gets re-keyed too, which is what they need.
-pub fn ensure_wireguard_key(progress: &mut dyn FnMut(String)) -> Result<bool, String> {
+/// MASQUE one. `on_start` is called when re-keying starts. Leaves WARP disconnected when it
+/// re-keys. Only ever called when WARP is (about to be) set to WireGuard, where a MASQUE key is
+/// the broken state: someone who chose WireGuard themselves with such a key gets re-keyed too,
+/// which is what they need.
+pub fn ensure_wireguard_key(on_start: &mut dyn FnMut()) -> KeyStep {
     if key_kind() != Some(KeyKind::Masque) {
-        return Ok(false);
+        return KeyStep::NotNeeded;
     }
     crate::log!("WARP's key is for MASQUE; getting a WireGuard key");
-    progress("Getting WARP a WireGuard key…".to_string());
+    on_start();
     cmd(&["disconnect"]);
     log_failure("tunnel protocol set WireGuard", cmd(&["tunnel", "protocol", "set", "WireGuard"]));
     if !protocol_is_wireguard() {
         crate::log!("WARP did not switch to WireGuard; not re-keying");
-        return Ok(false);
+        return KeyStep::NotNeeded;
     }
     // Its exit code isn't trusted: the key itself says whether it worked (read a few times, in
     // case the new key takes a moment to show).
@@ -369,19 +429,22 @@ pub fn ensure_wireguard_key(progress: &mut dyn FnMut(String)) -> Result<bool, St
     }
     if kind != Some(KeyKind::Masque) {
         crate::log!("WARP re-keyed; its key now reads {kind:?}");
-        return Ok(true);
+        return KeyStep::Rekeyed;
     }
-    let mut why = one_line(&out).trim_start_matches("Error:").trim().trim_end_matches('.').to_string();
+    crate::log!("WARP could not get a WireGuard key: {} (exit {code})", one_line(&out));
+    KeyStep::Failed(key_failure(code, &out))
+}
+
+/// The reason a re-key failed, short, for "Technical details".
+fn key_failure(code: i32, out: &str) -> String {
+    let mut why = one_line(out).trim_start_matches("Error:").trim().trim_end_matches('.').to_string();
     if code == 0 || why.is_empty() {
         why = if code == 0 { "WARP kept its MASQUE key".to_string() } else { format!("warp-cli exit code {code}") };
     }
     if why.chars().count() > 120 {
         why = why.chars().take(117).collect::<String>() + "…";
     }
-    crate::log!("WARP could not get a WireGuard key: {} (exit {code})", one_line(&out));
-    let message = no_key_message(&why);
-    *NOT_WIREGUARD.lock().unwrap_or_else(|e| e.into_inner()) = Some(message.clone());
-    Err(message)
+    why
 }
 
 // -- The WireGuard key at setup ------------------------------------------------------------
@@ -477,25 +540,26 @@ pub fn setup_rekey_needed() -> Option<String> {
 /// Gets the registration `id` a WireGuard key now (protocol set to WireGuard). Some(protocol it
 /// had) if it re-keyed, for `undo_setup_rekey`. None if not: then the protocol is as it was.
 /// Leaves WARP disconnected (unless there was nothing to do).
-pub fn setup_rekey(id: &str, progress: &mut dyn FnMut(String)) -> Option<String> {
+pub fn setup_rekey(id: &str, on_start: &mut dyn FnMut()) -> Option<String> {
     let file = keyed_file();
     if !note_keyed(&file, id) {
         return None;
     }
     // The key was a MASQUE one, so MASQUE is what to go back to if the setting can't be read.
     let before = parse_protocol(&cmd(&["settings"]).1).unwrap_or_else(|| "MASQUE".to_string());
-    match ensure_wireguard_key(progress) {
-        Ok(true) => {
+    match ensure_wireguard_key(on_start) {
+        KeyStep::Rekeyed => {
             note_keyed(&file, &format!("{id} done"));
             Some(before)
         }
-        Ok(false) => {
+        KeyStep::NotNeeded => {
             // Nothing to do after all, or WARP refused WireGuard (managed): settled either way.
             note_keyed(&file, &format!("{id} done"));
             None
         }
-        Err(_) => {
-            take_not_wireguard(); // not this path's message: WARP goes back to how it was
+        KeyStep::Failed(_) => {
+            // Not a problem for the user here: WARP goes back to how it was, and works on this
+            // network as it is.
             restore_protocol(&before);
             crate::log!("WARP keeps its MASQUE key for now (protocol back to {before})");
             None
@@ -517,11 +581,6 @@ pub fn undo_setup_rekey(before: &str) {
     log_failure("tunnel endpoint reset", cmd(&["tunnel", "endpoint", "reset"]));
     log_failure("tunnel rotate-keys", cmd(&["tunnel", "rotate-keys"]));
     crate::log!("WARP's key after going back: {:?}", key_kind());
-}
-
-/// Shows `message` for the WARP action running now if it fails (instead of its generic one).
-pub fn set_job_message(message: &str) {
-    *NOT_WIREGUARD.lock().unwrap_or_else(|e| e.into_inner()) = Some(message.to_string());
 }
 
 /// Logs a warp-cli command that failed, with what it said (it is otherwise ignored).
@@ -559,12 +618,26 @@ pub fn candidates() -> Vec<String> {
     list
 }
 
+/// Why `find_endpoint` found nothing.
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub enum SearchEnd {
+    /// `stop()` turned true.
+    Stopped,
+    /// WARP itself refused to connect (what warp-cli said): no address will help.
+    Refused(String),
+    /// WARP kept dialing MASQUE although set to WireGuard (its version, if known): other
+    /// addresses won't help.
+    DialsMasque(Option<String>),
+    /// None of this many addresses connected.
+    NoneWorked(usize),
+}
+
 /// Tries candidates over WireGuard until one connects; leaves WARP connected on it. If none
 /// does (or `stop()` turns true), disconnects and puts back the override it started with (an
 /// endpoint that worked before), or removes the override if there was none, so WARP isn't left
-/// on the last address tried. `progress(i, endpoint)` before each try.
-/// The tunnel protocol stays WireGuard (the endpoints tried are WireGuard ones).
-pub fn find_endpoint(max_tries: usize, progress: &mut dyn FnMut(usize, &str), stop: &dyn Fn() -> bool) -> Option<String> {
+/// on the last address tried. `progress(i)` (1-based) before each try; the address goes to the
+/// log only. The tunnel protocol stays WireGuard (the endpoints tried are WireGuard ones).
+pub fn find_endpoint(max_tries: usize, progress: &mut dyn FnMut(usize), stop: &dyn Fn() -> bool) -> Result<String, SearchEnd> {
     // Put back afterwards if nothing better is found: an endpoint that worked before may just
     // have been slow this time (or the search was stopped), and without it the next connect
     // starts on WARP's own addresses, which a network like this blocks.
@@ -579,16 +652,21 @@ pub fn find_endpoint(max_tries: usize, progress: &mut dyn FnMut(usize, &str), st
     if !on_wireguard {
         crate::log!("WARP tunnel protocol reads {protocol:?} after setting WireGuard");
     }
-    *NOT_WIREGUARD.lock().unwrap_or_else(|e| e.into_inner()) = None;
     // Tries in a row where WARP dialed only MASQUE: two settle it (the second one's lines all
     // come after the WireGuard set, so none can be left over from before).
     let mut masque_tries = 0;
+    let mut tried = 0;
+    let mut end = None;
     for (i, ep) in candidates().iter().take(max_tries).enumerate() {
         if stop() {
             crate::log!("WARP endpoint search stopped");
+            end = Some(SearchEnd::Stopped);
             break;
         }
-        progress(i + 1, ep);
+        progress(i + 1);
+        tried = i + 1;
+        let try_started = std::time::Instant::now();
+        crate::log!("WARP: trying {ep} ({} of {max_tries})", i + 1);
         // Confirmed off, so what WARP logs after `mark` is this try's alone.
         let off = disconnect_and_wait(5) && status().is_some();
         log_failure(&format!("tunnel endpoint set {ep}"), cmd(&["tunnel", "endpoint", "set", ep]));
@@ -598,19 +676,23 @@ pub fn find_endpoint(max_tries: usize, progress: &mut dyn FnMut(usize, &str), st
             crate::log!("WARP endpoint override reads {now:?} after setting {ep} (mode {mode:?})");
         }
         let mark = if on_wireguard && off { service_log_mark() } else { None };
-        if !connect() {
+        if let Err(why) = connect() {
             // WARP itself refused (not set up, or another problem): no endpoint will help.
+            end = Some(SearchEnd::Refused(why));
             break;
         }
         let started = std::time::Instant::now();
-        if wait_connected(14, stop) {
-            crate::log!("WARP connected via {ep} after {:.1} s", started.elapsed().as_secs_f32());
-            return Some(ep.clone());
+        if wait_connected(TRY_SECONDS, stop) {
+            crate::log!("WARP connected via {ep} after {:.1} s (the try took {:.1} s)",
+                started.elapsed().as_secs_f32(), try_started.elapsed().as_secs_f32());
+            return Ok(ep.clone());
         }
         if stop() {
             continue; // reported at the top of the loop
         }
-        crate::log!("WARP endpoint {ep} did not connect; last status: {}", status_detail());
+        let detail = status_detail();
+        crate::log!("WARP endpoint {ep} did not connect (the try took {:.1} s); last status: {detail}",
+            try_started.elapsed().as_secs_f32());
         if mark.is_some_and(dialed_only_masque_since) {
             masque_tries += 1;
             crate::log!("WARP dialed MASQUE on {ep} although set to WireGuard");
@@ -621,7 +703,7 @@ pub fn find_endpoint(max_tries: usize, progress: &mut dyn FnMut(usize, &str), st
             // Every other endpoint would fail the same way: stop and say what to do.
             let v = version();
             crate::log!("WARP {} keeps dialing MASQUE; stopping the search", v.as_deref().unwrap_or("(version unknown)"));
-            *NOT_WIREGUARD.lock().unwrap_or_else(|e| e.into_inner()) = Some(not_wireguard_message(v.as_deref()));
+            end = Some(SearchEnd::DialsMasque(v));
             break;
         }
     }
@@ -635,16 +717,17 @@ pub fn find_endpoint(max_tries: usize, progress: &mut dyn FnMut(usize, &str), st
             cmd(&["tunnel", "endpoint", "reset"]);
         }
     }
-    None
+    // A stop seen by `wait_connected` on the last try ends the loop without passing its top.
+    Err(end.unwrap_or(if stop() { SearchEnd::Stopped } else { SearchEnd::NoneWorked(tried) }))
 }
 
 // -- Getting WARP ------------------------------------------------------------------------------
 
 /// Cloudflare's direct link to the current WARP release for Windows (an .msi).
 pub const DOWNLOAD_URL: &str = "https://downloads.cloudflareclient.com/v1/download/windows/ga";
-/// WARP's page, opened when the download fails.
+/// WARP's page, named (as plain text) in the panel's "What does this mean?".
 pub const PAGE_URL: &str = "https://one.one.one.one/";
-const NOT_CLOUDFLARE: &str = "what came back isn't Cloudflare's installer; the network may have replaced it";
+pub const NOT_CLOUDFLARE: &str = "what came back isn't Cloudflare's installer; the network may have replaced it";
 
 fn system32(name: &str) -> PathBuf {
     let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
@@ -759,27 +842,86 @@ pub fn check_installer(path: &Path) -> Result<(), String> {
         let out = out.trim();
         if code != 0 || !signed {
             crate::log!("WARP installer: signature check said {out:?} (exit {code})");
-            return Err(NOT_CLOUDFLARE.into());
+            // An MSI whose signature didn't check out (or the check itself failed): not a
+            // network's sign-in page, so not `NOT_CLOUDFLARE`.
+            return Err(format!("the installer's signature didn't check out ({}, exit {code})", one_line(out)));
         }
     }
     Ok(())
 }
 
-/// Runs the installer (msiexec shows Cloudflare's setup, which asks for admin permission) and
-/// waits for it to close. Ok(true): installed; Ok(false): cancelled.
-pub fn run_installer(path: &Path) -> Result<bool, String> {
-    let status = std::process::Command::new(system32("msiexec.exe"))
-        .arg("/i")
-        .arg(path)
-        .status()
-        .map_err(|e| format!("could not start it: {e}"))?;
-    match status.code() {
+/// Why Cloudflare's installer didn't finish.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum InstallError {
+    /// It was closed, or Windows didn't allow it (msiexec's exit code).
+    Denied(i32),
+    /// Another installation is running (1618).
+    Busy,
+    /// Anything else: msiexec's exit code, or None if it couldn't start or had no code.
+    Other(Option<i32>),
+}
+
+impl InstallError {
+    /// msiexec's exit code, for "Technical details".
+    pub fn code(self) -> Option<i32> {
+        match self {
+            InstallError::Denied(c) => Some(c),
+            InstallError::Busy => Some(1618),
+            InstallError::Other(c) => c,
+        }
+    }
+}
+
+/// msiexec's exit code: Ok(true) installed, Ok(false) cancelled.
+fn install_result(code: Option<i32>) -> Result<bool, InstallError> {
+    match code {
         Some(0) | Some(1641) | Some(3010) => Ok(true), // 1641 and 3010: done, restart needed
         Some(1602) => Ok(false),                         // the user cancelled
-        Some(1603) | Some(1625) => Err("it didn't finish, or Windows didn't allow it".into()),
-        Some(1618) => Err("another installation is running; try again when it has finished".into()),
-        Some(code) => Err(format!("it stopped with code {code}")),
-        None => Err("it stopped".into()),
+        Some(c @ (1603 | 1625)) => Err(InstallError::Denied(c)),
+        Some(1618) => Err(InstallError::Busy),
+        other => Err(InstallError::Other(other)),
+    }
+}
+
+/// Runs the installer (msiexec shows Cloudflare's setup, which asks for admin permission) and
+/// waits for it to close. Ok(true): installed; Ok(false): cancelled.
+pub fn run_installer(path: &Path) -> Result<bool, InstallError> {
+    let status = std::process::Command::new(system32("msiexec.exe")).arg("/i").arg(path).status().map_err(|e| {
+        crate::log!("could not start the WARP installer: {e}");
+        InstallError::Other(None)
+    })?;
+    install_result(status.code())
+}
+
+/// The Cloudflare WARP app: "Cloudflare WARP.exe" next to warp-cli.exe, else in
+/// %ProgramW6432%\Cloudflare\Cloudflare WARP (the folder install.ps1 uses). Unverified name on
+/// a real install; None if it isn't there.
+pub fn app_exe() -> Option<PathBuf> {
+    const EXE: &str = "Cloudflare WARP.exe";
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = cli().and_then(|c| c.parent().map(Path::to_path_buf)) {
+        dirs.push(dir);
+    }
+    for var in ["ProgramW6432", "ProgramFiles"] {
+        if let Some(pf) = std::env::var_os(var).filter(|v| !v.is_empty()) {
+            dirs.push(PathBuf::from(pf).join("Cloudflare").join("Cloudflare WARP"));
+        }
+    }
+    dirs.into_iter().map(|d| d.join(EXE)).find(|p| p.is_file())
+}
+
+/// Opens the Cloudflare WARP app ("Open WARP"). False if it isn't found or doesn't start.
+pub fn open_app() -> bool {
+    let Some(exe) = app_exe() else {
+        crate::log!("the Cloudflare WARP app was not found next to warp-cli.exe or in Program Files");
+        return false;
+    };
+    match std::process::Command::new(&exe).spawn() {
+        Ok(_) => true,
+        Err(e) => {
+            crate::log!("could not open {}: {e}", exe.display());
+            false
+        }
     }
 }
 
@@ -852,12 +994,6 @@ mod tests {
     }
 
     #[test]
-    fn not_wireguard_message_names_the_version() {
-        assert!(not_wireguard_message(Some("2025.9.558.0")).starts_with("Cloudflare WARP (2025.9.558.0) is set to WireGuard"));
-        assert!(not_wireguard_message(None).starts_with("Cloudflare WARP is set to WireGuard"));
-    }
-
-    #[test]
     fn tells_wireguard_keys_from_masque_keys() {
         // Made-up keys in the shapes `warp-cli registration show` prints.
         let wireguard = "0123456789abcdef".repeat(4);
@@ -924,10 +1060,52 @@ mod tests {
     }
 
     #[test]
-    fn no_key_message_says_what_to_do() {
-        let m = no_key_message("Failed to communicate with the WARP API");
-        assert!(m.contains("(Failed to communicate with the WARP API)"));
-        assert!(m.contains("hotspot"));
+    fn key_failures_read_short() {
+        assert_eq!(key_failure(1, "Error: Failed to communicate with the WARP API.\n"), "Failed to communicate with the WARP API");
+        assert_eq!(key_failure(0, "ok"), "WARP kept its MASQUE key");
+        assert_eq!(key_failure(3, "  "), "warp-cli exit code 3");
+        assert_eq!(key_failure(1, &"x".repeat(300)).chars().count(), 118);
+    }
+
+    #[test]
+    fn hotspot_need_follows_key_protocol_and_device() {
+        let wireguard = "0123456789abcdef".repeat(4);
+        let masque = format!("3059301306072a8648ce3d020106082a8648ce3d03010703420004{}", "ab".repeat(64));
+        let reg = |key: &str, id: &str| format!("Account type: Free\r\nDevice ID: {id}\r\nPublic key: {key}\r\n");
+        let wg = "(user set)\tWARP tunnel protocol: WireGuard\n";
+        let mq = "(default)\tWARP tunnel protocol: MASQUE\n";
+        assert_eq!(hotspot_needed(Some(&reg(&masque, "a")), wg, Some("a")), Some(true));
+        assert_eq!(hotspot_needed(Some(&reg(&masque, "a")), wg, None), Some(true));
+        assert_eq!(hotspot_needed(Some(&reg(&wireguard, "a")), wg, Some("a")), Some(false), "re-keyed");
+        assert_eq!(hotspot_needed(Some(&reg(&masque, "a")), mq, Some("a")), Some(false), "protocol reset by the user");
+        assert_eq!(hotspot_needed(Some(&reg(&masque, "b")), wg, Some("a")), Some(false), "a new registration");
+        assert_eq!(hotspot_needed(None, wg, Some("a")), None, "WARP not answering");
+        assert_eq!(hotspot_needed(None, mq, Some("a")), Some(false), "protocol reset, registration gone");
+        assert_eq!(hotspot_needed(Some(&reg("zz", "a")), wg, Some("a")), None, "unreadable key");
+    }
+
+    #[test]
+    fn tells_setup_refusals_and_statuses() {
+        assert!(refusal_needs_setup("Error: Missing registration. Accept the terms first."));
+        assert!(refusal_needs_setup("You must accept the Terms of Service."));
+        assert!(!refusal_needs_setup("Error: daemon not running."));
+        assert!(status_needs_setup("RegistrationMissing"));
+        assert!(status_needs_setup("Registration Missing"));
+        for s in ["Connected", "Connecting", "Disconnected", "Unable"] {
+            assert!(!status_needs_setup(s), "{s}");
+        }
+    }
+
+    #[test]
+    fn installer_exit_codes() {
+        assert_eq!(install_result(Some(0)), Ok(true));
+        assert_eq!(install_result(Some(3010)), Ok(true));
+        assert_eq!(install_result(Some(1602)), Ok(false));
+        assert_eq!(install_result(Some(1603)), Err(InstallError::Denied(1603)));
+        assert_eq!(install_result(Some(1618)), Err(InstallError::Busy));
+        assert_eq!(install_result(Some(1618)).unwrap_err().code(), Some(1618));
+        assert_eq!(install_result(Some(42)), Err(InstallError::Other(Some(42))));
+        assert_eq!(install_result(None), Err(InstallError::Other(None)));
     }
 
     #[test]

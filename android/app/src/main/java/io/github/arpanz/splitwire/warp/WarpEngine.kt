@@ -1,6 +1,40 @@
 package io.github.arpanz.splitwire.warp
 
 import android.content.Context
+import io.github.arpanz.splitwire.Defaults
+import io.github.arpanz.splitwire.WarpActivity
+import io.github.arpanz.splitwire.WarpIssue
+
+/** What [WarpEngine.register] did: saved a device, or failed with a typed [issue] and the raw [detail] (log only). */
+sealed interface RegisterResult {
+    data object Ok : RegisterResult
+    data class Failed(val issue: WarpIssue, val detail: String) : RegisterResult
+}
+
+/**
+ * Why [WarpEngine.up] (or a search) failed, as a type; [detail] is the raw text for the log
+ * and "Technical details". The Controller turns it into a [WarpIssue] ([issueOf]).
+ */
+data class UpError(val kind: Kind, val detail: String) {
+    enum class Kind {
+        /** No reply from Cloudflare on that address in time (blocked by address, most likely). */
+        NO_REPLY,
+        /** [WarpEngine.down] was called meanwhile. */
+        STOPPED,
+        /** Android refused the VPN, or the relay couldn't bypass the VPN. */
+        OTHER_VPN,
+        /** The tunnel closed while connecting (a race with the previous VPN, or another VPN took over). */
+        TUNNEL_CLOSED,
+        /** Android's VPN consent is missing. */
+        NO_PERMISSION,
+        /** No saved WARP device. */
+        NOT_SET_UP,
+        /** Android wouldn't start the VPN service: Splitwire wasn't on screen. */
+        BACKGROUND,
+        /** Anything else (WireGuard didn't load or start, bad settings). */
+        INTERNAL,
+    }
+}
 
 /**
  * Cloudflare WARP inside Splitwire, called by the Controller.
@@ -14,15 +48,15 @@ interface WarpEngine {
     /**
      * Registers a new WARP device with Cloudflare's client API and saves the result.
      * [overMobileData]: over the phone's mobile data even while Wi-Fi is connected (for a
-     * Wi-Fi that blocks the API). Returns null on success, else an error text.
+     * Wi-Fi that blocks the API).
      */
-    fun register(overMobileData: Boolean = false): String?
+    fun register(overMobileData: Boolean = false): RegisterResult
     /**
      * Brings the WireGuard tunnel up on [endpoint] (or the saved one, or the first candidate)
      * with [excludedApps] outside the tunnel (this app stays inside, so its checks go through WARP). Waits up to [timeoutSec] for a
-     * handshake. Returns null on success, else an error text; on failure the tunnel is down.
+     * handshake. Returns null on success, else why not; on failure the tunnel is down.
      */
-    fun up(endpoint: String?, excludedApps: Set<String>, timeoutSec: Int = 12): String?
+    fun up(endpoint: String?, excludedApps: Set<String>, timeoutSec: Int = Defaults.START_WAIT_SEC): UpError?
     fun down()
     fun isUp(): Boolean
     /** Seconds since the last handshake, null if none / down. */
@@ -31,9 +65,10 @@ interface WarpEngine {
      * Finds an endpoint that works here: pings [Defaults.PROBE_ENDPOINTS] ([probeEndpoints]),
      * connects through the fastest that answered, and if none did, tries
      * [Defaults.WARP_ENDPOINTS] (first [maxTries]) one by one. Leaves the winner up and saved.
-     * [progress] gets a line of text for the UI. Returns the endpoint or null.
+     * [progress] gets each step as data ([WarpActivity.Testing], then [WarpActivity.Trying]).
+     * Returns the endpoint or null.
      */
-    fun findEndpoint(excludedApps: Set<String>, maxTries: Int = 16, progress: (String) -> Unit): String?
+    fun findEndpoint(excludedApps: Set<String>, maxTries: Int = 16, progress: (WarpActivity) -> Unit): String?
     /**
      * Pings [endpoints] with WireGuard handshakes and times the answers ([io.github.arpanz.splitwire.warp.EndpointProbe]).
      * Takes the tunnel down first (the caller brings it back); null if not registered or stopped.
@@ -48,7 +83,7 @@ interface WarpEngine {
      */
     fun setOnTunnelDown(listener: (() -> Unit)?) {}
     /** Why the last [findEndpoint] gave up before trying every endpoint (e.g. consent lost); null if it didn't. */
-    fun lastSearchError(): String? = null
+    fun lastSearchError(): UpError? = null
 
     companion object {
         fun create(context: Context): WarpEngine = WarpEngineImpl.get(context)

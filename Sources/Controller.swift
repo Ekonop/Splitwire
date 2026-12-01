@@ -30,13 +30,14 @@ final class Controller {
         set { termLock.lock(); _terminating = newValue; termLock.unlock() }
     }
 
-    static let disconnecting = "Disconnecting…"
-
     // main only
     private var checkTimer: Timer?
     private var warpTimer: Timer?
     private var warpBackgroundTimer: Timer?
     private var warpRefreshing = false
+    /// Bumped when a WARP job starts and ends, so a status read from before that doesn't
+    /// clear what the job reported.
+    private var warpJobSerial = 0
 
     init(model: AppModel) {
         self.model = model
@@ -61,6 +62,8 @@ final class Controller {
         model.sites = settings.sites
         model.routed = settings.routed
         model.onlyRouted = settings.onlyRouted
+        model.needsHotspot = settings.needsHotspot
+        model.needsHotspotFailures = settings.needsHotspotFailures
         refreshLogin()
 
         work.async { self.recoverFromCrash() }
@@ -79,6 +82,8 @@ final class Controller {
         refreshWarp()
         // The installer "Get Cloudflare WARP" downloaded (about 180 MB) isn't needed once WARP is there.
         if model.warpInstalled { try? FileManager.default.removeItem(at: Warp.cachedInstaller) }
+        if model.needsHotspot && !model.warpInstalled { setNeedsHotspot(false, why: "WARP isn't installed") }
+        recheckHotspot()
     }
 
     /// Restores everything before the app exits. Blocks until queued work is done.
@@ -179,10 +184,13 @@ final class Controller {
         } catch { fail(error.localizedDescription) }
     }
 
-    /// Work.
+    /// Work. Another VPN carries all traffic. Not WARP's own tunnel: WARP and the bypass
+    /// together are Splitwire's normal setup.
     private func vpnNote() -> String? {
         guard let iface = SystemProxy.defaultInterface(), iface.hasPrefix("utun") else { return nil }
-        return "A VPN carries all traffic (\(iface)), so the bypass may not apply."
+        if Warp.status() == "Connected" { return nil }
+        Log.write("another VPN carries all traffic (\(iface))")
+        return "Another VPN is on, so the bypass may not work. Turn that VPN off to use the bypass."
     }
 
     /// Work. PAC to DIRECT first, then settings back, then the engine: never a moment where
@@ -252,6 +260,7 @@ final class Controller {
                 m.session += 1
                 m.results = []
             }
+            if phase.isFailed && !m.phase.isFailed { m.bypassFailures += 1 }
             m.phase = phase
             m.activePort = port
             if phase == .on {
@@ -277,7 +286,8 @@ final class Controller {
     }
 
     /// Probes the test sites through the bypass when it's on, otherwise directly while WARP
-    /// is connected (then this Mac's traffic goes through WARP). Never directly *as well*:
+    /// is connected in a mode that carries all traffic (then this Mac's traffic goes through
+    /// WARP). Never directly *as well*, nor while WARP is only partly on:
     /// a blocked hello sent in the clear makes some filters block that server for a while,
     /// which broke the bypass's own probes and real traffic to it.
     func check() {
@@ -312,6 +322,7 @@ final class Controller {
                 }
                 m.results = via
                 m.lastCheck = Date()
+                m.lastCheckPath = port == nil ? .warp : .bypass
                 Log.write("check: " + via.map { "\($0.host)=\($0.verdict)" }.joined(separator: " "))
             }
         }
@@ -392,15 +403,17 @@ final class Controller {
     func refreshLogin() {
         model.loginEnabled = SMAppService.mainApp.status == .enabled
         if SMAppService.mainApp.status == .requiresApproval {
-            model.loginMessage = "Waiting for approval in System Settings > General > Login Items."
-        } else if model.loginMessage?.hasPrefix("Waiting") == true {
-            model.loginMessage = nil
+            model.loginNote = .waitingApproval
+        } else if model.loginNote == .waitingApproval {
+            model.loginNote = nil
         }
     }
 
+    func openLoginItems() { SMAppService.openSystemSettingsLoginItems() }
+
     func setLogin(_ on: Bool) {
         let svc = SMAppService.mainApp
-        model.loginMessage = nil
+        model.loginNote = nil
         do {
             if on {
                 try svc.register()
@@ -409,7 +422,8 @@ final class Controller {
                 try svc.unregister()
             }
         } catch {
-            model.loginMessage = "Could not change it: \(error.localizedDescription)"
+            Log.write("Open at Login: could not change it: \(error.localizedDescription)")
+            model.loginNote = .failed
         }
         refreshLogin()
     }
@@ -418,17 +432,19 @@ final class Controller {
 
     private var warpDownload: URLSessionDownloadTask?
     private var warpDownloadProgress: NSKeyValueObservation?
-    /// The downloaded installer, so "Open the Installer Again" doesn't download it twice.
+    /// The downloaded installer, so "Open the installer again" doesn't download it twice.
     private var warpPkg: URL?
 
     /// "Get Cloudflare WARP": downloads Cloudflare's installer, checks it is signed by
     /// Cloudflare, keeps it in Splitwire's caches folder (not Downloads, which would make macOS
     /// ask for access), and opens it. The installer asks for the password; WARP then asks
     /// the user to accept its terms in its own app (Splitwire never does that for them). If the
-    /// download fails (Cloudflare's sites may be blocked here), opens WARP's page instead.
+    /// download fails (Cloudflare's sites may be blocked here), the card says to use a hotspot.
+    /// Nothing opens in the browser by itself.
     func getWarp() {
         guard !model.warpInstalled, warpDownload == nil else { return }
-        model.warpMessage = nil
+        model.warpProblem = nil
+        disarmResume("Get Cloudflare WARP")
         if model.warpGet == .opened, let pkg = warpPkg, FileManager.default.fileExists(atPath: pkg.path) {
             NSWorkspace.shared.open(pkg)
             return
@@ -459,7 +475,7 @@ final class Controller {
         // A network's block page or captive portal also answers 200: only keep what Cloudflare
         // signed. Checked before anything is moved or replaced.
         guard Warp.signedByCloudflare(pkg: tmp.path) else {
-            return .failure(WarpGetError("what came back isn't Cloudflare's installer; the network may have replaced it"))
+            return .failure(WarpGetError("what came back isn't Cloudflare's installer; the network may have replaced it", notCloudflare: true))
         }
         let fm = FileManager.default
         let dest = Warp.cachedInstaller
@@ -487,15 +503,17 @@ final class Controller {
         case .failure(let why):
             Log.write("WARP download failed: \(why.text)")
             model.warpGet = .idle
-            model.warpMessage = "Couldn't download WARP (\(why.text)). Its page is open in your browser instead. If that doesn't load either, this network blocks Cloudflare: download WARP once on your phone's hotspot."
-            NSWorkspace.shared.open(Warp.pageURL)
+            model.warpProblem = .downloadBlocked(signIn: why.notCloudflare, detail: "Couldn't download WARP: \(why.text)")
+            model.hotspotTrip = true
+            model.sentToHotspot = true
         }
     }
 
     // MARK: WARP (main; jobs on a global queue, never on `work`)
 
     /// Reads WARP's state off the main thread. The endpoint override only changes when we
-    /// change it (or the user does in a terminal), so it is read on open and after actions.
+    /// change it (or the user does in a terminal), so it is read on open and after actions; the
+    /// settings are also read while WARP is connected, for its mode.
     func refreshWarp(endpoint: Bool = true) {
         if !model.warpInstalled {
             // It may have been installed since (for example from the panel's button).
@@ -504,29 +522,59 @@ final class Controller {
             warpDownload?.cancel()
             model.warpInstalled = true
             model.warpGet = .idle
-            model.warpMessage = nil
+            model.warpProblem = nil
+        } else if !Warp.installed, model.warpActivity == nil {
+            Log.write("Cloudflare WARP is gone")
+            model.warpInstalled = false
+            model.warpStatus = nil
+            model.warpStatusReason = nil
+            model.warpProblem = nil
+            model.warpNotice = nil
+            disarmResume("WARP is gone")
+            setNeedsHotspot(false, why: "WARP isn't installed")
+            return
         }
         guard !warpRefreshing else { return }
         warpRefreshing = true
+        let serial = warpJobSerial
         DispatchQueue.global(qos: .userInitiated).async {
-            let st = Warp.status()
-            let ep = endpoint ? Warp.endpointOverride() : nil
+            let st = Warp.statusAndReason()
+            let readSettings = endpoint || st?.status == "Connected"
+            let info = readSettings ? Warp.settingsInfo() : nil
             DispatchQueue.main.async {
                 let m = self.model
                 self.warpRefreshing = false
-                let wasOn = m.warpOn
+                let wasTunnel = m.warpTunnels
                 let wasConnected = m.warpStatus == "Connected"
-                m.warpStatus = st
-                if endpoint { m.warpEndpoint = ep }
+                m.warpStatus = st?.status
+                m.warpStatusReason = st?.reason
+                if let info {
+                    m.warpEndpoint = info.endpoint
+                    m.warpMode = info.mode
+                }
                 m.warpLoaded = true
                 // Without the bypass, the checks go through WARP: start over when it comes or goes.
-                if m.warpOn != wasOn, m.phase != .on { self.resetChecks() }
+                if m.warpTunnels != wasTunnel, m.phase != .on { self.resetChecks() }
+                if Warp.needsSetup(status: st?.status, reason: st?.reason) { m.hotspotTrip = true }
+                // "WARP is on" after a hotspot trip goes once WARP isn't on (it redials elsewhere),
+                // unless Splitwire may still turn it on again by itself.
+                if st?.status != "Connected", m.warpNotice == .onAfterHotspot, m.warpActivity == nil, serial == self.warpJobSerial,
+                   !m.warpResume.armed {
+                    m.warpNotice = nil
+                }
+                // Only from a status read while no job ran (one from before a job ended is stale).
+                if st?.status == "Connected", m.warpActivity == nil, serial == self.warpJobSerial {
+                    m.noAddressCount = 0
+                    if m.warpProblem != nil { m.warpProblem = nil }
+                    if m.hotspotTrip { self.cameOnAfterTrip() }
+                }
+                if serial == self.warpJobSerial { self.considerResume(st?.status) }
                 // Connected, so Cloudflare is reachable: the time to get a fresh WARP a WireGuard key.
-                if st == "Connected", !wasConnected, m.warpBusy == nil {
+                if st?.status == "Connected", !wasConnected, m.warpActivity == nil {
                     DispatchQueue.global(qos: .utility).async {
                         guard Warp.setupRekeyNeeded() != nil else { return }
                         DispatchQueue.main.async {
-                            self.runWarp("Getting WARP a WireGuard key…") { progress in self.rekeyIfFresh(progress) }
+                            self.runWarp(.finishingSetup, user: false) { job in self.rekeyIfFresh(job) }
                         }
                     }
                 }
@@ -544,15 +592,190 @@ final class Controller {
         warpTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.refreshWarp(endpoint: false) }
     }
 
-    /// Connects as WARP is set up (the saved endpoint override, or WARP's own addresses); if
-    /// that doesn't connect within 14 s, searches for a working endpoint. Trying WARP's own
-    /// addresses first means an open network never gets the override.
-    func warpConnect() {
-        runWarp("Connecting…") { progress in self.connectJob(progress) }
+    /// Main. WARP is on (a status read while no job ran) after the user was sent to a hotspot:
+    /// "WARP is on" says when to go back, and Splitwire may turn WARP on again by itself. The
+    /// re-key that may follow at once keeps a new key only if Splitwire sent the user there (the
+    /// blocked download, or Turn WARP on said WARP isn't set up), not for a terms status the
+    /// poll saw.
+    func cameOnAfterTrip() {
+        let m = model
+        let forKey = m.sentToHotspot
+        m.hotspotTrip = false
+        m.sentToHotspot = false
+        guard m.warpNotice == nil else { return }
+        m.warpNotice = .onAfterHotspot
+        armResume("WARP came on after a trip to the hotspot\(forKey ? ", where Splitwire sent the user" : "")", keepsKey: forKey)
     }
 
-    /// nil when WARP connected, else what to tell the user.
-    private func connectJob(_ progress: @escaping (String) -> Void) -> String? {
+    // MARK: Turning WARP on again by itself (main)
+
+    /// The status read is running the IPv4 route check for an attempt.
+    private var resumeRouteChecking = false
+    /// "No IPv4 route" is logged once per wait, not on every poll.
+    private var resumeNoRouteLogged = false
+
+    private func armResume(_ why: String, keepsKey: Bool) {
+        model.warpResume.arm(keepsKey: keepsKey)
+        resumeNoRouteLogged = false
+        Log.write("WARP auto-resume: armed, \(WarpResume.attempts) attempts (\(why))")
+    }
+
+    private func disarmResume(_ why: String) {
+        guard model.warpResume.armed else { return }
+        model.warpResume.disarm()
+        Log.write("WARP auto-resume: off (\(why))")
+    }
+
+    /// Main, after each status read that no job made stale: stops for good when WARP was turned
+    /// off some other way or the hour is up (`WarpResume.lapse`); else starts an attempt when
+    /// it's due (`WarpResume.due`) and this Mac has an IPv4 route (none on an IPv6-only
+    /// hotspot: wait).
+    func considerResume(_ status: String?, now: Date = Date()) {
+        let m = model
+        let busy = m.warpActivity != nil || warpDownload != nil
+        if let lapse = m.warpResume.lapse(status: status, busy: busy, now: now) {
+            resumeLapsed(lapse)
+            return
+        }
+        guard m.warpResume.due(status: status, busy: busy, now: now), !resumeRouteChecking else { return }
+        resumeRouteChecking = true
+        DispatchQueue.global(qos: .utility).async {
+            let route = Warp.hasIPv4Route()
+            DispatchQueue.main.async {
+                self.resumeRouteChecking = false
+                guard route else {
+                    if !self.resumeNoRouteLogged { Log.write("WARP auto-resume: waiting, no IPv4 route on this network") }
+                    self.resumeNoRouteLogged = true
+                    return
+                }
+                self.resumeNoRouteLogged = false
+                guard m.warpResume.armed, m.warpActivity == nil, self.warpDownload == nil else { return }
+                m.warpResume.fired()
+                Log.write("WARP auto-resume: WARP is \(status ?? "not answering") after the one-time setup; searching (attempt \(WarpResume.attempts - m.warpResume.left) of \(WarpResume.attempts))")
+                self.runWarp(.trying(i: 0, n: Warp.searchTries, started: Date()), user: false, resume: true) { job in self.search(job) }
+            }
+        }
+    }
+
+    /// Main. `WarpResume.lapse` disarmed it: the setup notice goes (WARP's real state shows).
+    private func resumeLapsed(_ lapse: WarpResume.Lapse) {
+        let m = model
+        switch lapse {
+        case .turnedOff: Log.write("WARP auto-resume: off (WARP stayed Disconnected for \(Int(WarpResume.userOff)) s, turned off outside Splitwire)")
+        case .expired: Log.write("WARP auto-resume: off (\(Int(WarpResume.expiry / 60)) minutes since it was armed)")
+        }
+        if m.warpNotice == .setupDone || m.warpNotice == .onAfterHotspot { m.warpNotice = nil }
+    }
+
+    /// Main. An attempt ended.
+    func resumeEnded(_ failure: Warp.Failure?) {
+        let m = model
+        let outcome = m.warpResume.ended(failure)
+        Log.write("WARP auto-resume: " + {
+            switch outcome {
+            case .succeeded: return "WARP is on"
+            case .later: return "didn't connect (\(failure.map { "\($0)" } ?? "")); trying again later"
+            case .gaveUp: return "didn't connect (\(failure.map { "\($0)" } ?? "")); no attempts left, showing why"
+            case .noKey: return "WARP has no WireGuard key; showing the hotspot card"
+            }
+        }())
+        guard outcome != .later else { return }
+        m.hotspotTrip = false // the trip is over: no "WARP is on" after a trip either
+        m.sentToHotspot = false
+        // The setup notice gives way: to "WARP is on", or to the card that says what's wrong.
+        if m.warpNotice == .setupDone || m.warpNotice == .onAfterHotspot { m.warpNotice = nil }
+        if outcome != .succeeded { finishWarp(failure, doneShown: false) }
+    }
+
+    // MARK: The hotspot card (main)
+
+    /// Shows or clears the hotspot card, and keeps it across restarts.
+    private func setNeedsHotspot(_ on: Bool, why: String, detail: String? = nil) {
+        let m = model
+        if on {
+            m.needsHotspotFailures += 1
+            m.needsHotspotDetail = detail
+            Log.write("WARP needs its one-time setup on a hotspot (\(m.needsHotspotFailures) in a row): \(why)")
+        } else {
+            guard m.needsHotspot || settings.needsHotspot else { return }
+            m.needsHotspotFailures = 0
+            m.needsHotspotDetail = nil
+            settings.needsHotspotDevice = nil
+            Log.write("WARP's one-time setup: card cleared (\(why))")
+        }
+        m.needsHotspot = on
+        settings.needsHotspot = on
+        settings.needsHotspotFailures = m.needsHotspotFailures
+    }
+
+    /// With the hotspot card up and no job running: reads WARP's key, protocol and registration
+    /// once, and clears the card if it no longer applies. At launch and after each job, never
+    /// on the poll.
+    private func recheckHotspot() {
+        guard model.needsHotspot, model.warpInstalled, model.warpActivity == nil else { return }
+        let saved = settings.needsHotspotDevice
+        DispatchQueue.global(qos: .utility).async {
+            let reg = Warp.cmd(["registration", "show"])
+            let key = reg.status == 0 ? Warp.keyKind(in: reg.out) : nil
+            let id = reg.status == 0 ? Warp.deviceID(in: reg.out) : nil
+            let proto = Warp.protocolName
+            let settled = Warp.hotspotSettled(key: key, protocolName: proto, deviceID: id, savedDeviceID: saved)
+            DispatchQueue.main.async {
+                guard self.model.needsHotspot, self.model.warpActivity == nil else { return }
+                if let settled { self.setNeedsHotspot(false, why: settled) }
+                else if saved == nil, let id { self.settings.needsHotspotDevice = id }
+            }
+        }
+    }
+
+    // MARK: WARP jobs (main; jobs on a global queue, never on `work`)
+
+    /// What a running job can report back. Its methods may be called from the job's thread.
+    final class WarpJob {
+        /// The hotspot card was up when the job started: say "Done" as soon as the key is fixed.
+        let hotspot: Bool
+        /// `AppModel.keepsSetupKey` when the job started: the user was sent to a hotspot for
+        /// WARP's key (the hotspot card, the blocked download, or the not-set-up card after Turn
+        /// WARP on), so a new WireGuard key is kept even if it doesn't connect on this network.
+        let trip: Bool
+        let progress: (WarpActivity) -> Void
+        private let done: () -> Void
+        private var confirmed = false
+
+        init(hotspot: Bool, trip: Bool, progress: @escaping (WarpActivity) -> Void, done: @escaping () -> Void) {
+            self.hotspot = hotspot
+            self.trip = trip
+            self.progress = progress
+            self.done = done
+        }
+
+        /// Job thread, right after a key step that didn't fail: on the hotspot card's path, a key
+        /// that now reads as WireGuard means the one-time setup is done. Shown at once, not when
+        /// the job ends. A key that can't be read says nothing (the card stays).
+        func confirmSetup() {
+            guard hotspot, !confirmed else { return }
+            if Warp.keyKind() == .wireGuard { setupDone() }
+        }
+
+        /// Job thread: the one-time setup is done, without reading the key back (the caller has
+        /// just got WARP its WireGuard key). Once per job.
+        func setupDone() {
+            guard !confirmed else { return }
+            confirmed = true
+            Log.write("WARP's one-time setup is done")
+            done()
+        }
+    }
+
+    /// Connects as WARP is set up (the saved endpoint override, or WARP's own addresses); if
+    /// that doesn't connect within `Warp.tryTimeout` (18 s), searches for a working endpoint.
+    /// Trying WARP's own addresses first means an open network never gets the override.
+    func warpConnect() {
+        runWarp(.connecting(saved: model.warpEndpoint != nil, started: Date())) { job in self.connectJob(job) }
+    }
+
+    /// nil when WARP connected, else why not.
+    private func connectJob(_ job: WarpJob) -> Warp.Failure? {
         // Set to WireGuard (by an earlier search) with a MASQUE key, WARP dials MASQUE and
         // can't get through where the search found WireGuard was needed. Re-key now: on a
         // network that reaches Cloudflare (a hotspot) this succeeds, even though there the
@@ -560,81 +783,187 @@ final class Controller {
         // MASQUE is left as it is.
         var noKey: String?
         if Warp.protocolIsWireGuard {
-            noKey = Warp.ensureWireGuardKey(progress: progress)
-            progress("Connecting…")
+            switch Warp.ensureWireGuardKey(progress: job.progress) {
+            case .failed(let detail): noKey = detail
+            case .rekeyed, .notNeeded: job.confirmSetup()
+            }
         }
-        let how = Warp.endpointOverride() == nil ? "on its own addresses" : "with the saved endpoint"
-        if let error = Warp.connect() { return error }
+        let saved = Warp.endpointOverride() != nil
+        let how = saved ? "with the saved endpoint" : "on its own addresses"
         let started = Date()
-        if Warp.waitConnected(14) {
+        job.progress(.connecting(saved: saved, started: started))
+        if let refused = Warp.connect() { return refused }
+        if Warp.waitConnected(Warp.tryTimeout) {
             Log.write("WARP connected \(how) after \(String(format: "%.1f", Date().timeIntervalSince(started))) s")
-            return self.rekeyIfFresh(progress)
+            return self.rekeyIfFresh(job)
         }
         if let noKey {
             // Without a WireGuard key every endpoint fails the same way.
             Log.write("WARP did not connect and has no WireGuard key; not searching")
             Warp.disconnect() // not left dialing MASQUE at addresses that don't answer
-            return noKey
+            return .noKey(noKey)
         }
         Log.write("WARP did not connect \(how); searching")
-        return self.search(progress)
+        return self.search(job)
     }
-
-    static let reconnectFailed = "WARP didn't reconnect after Splitwire tried to get it a WireGuard key. Turn it on again; Show Log has the details."
 
     /// WARP has just connected, so Cloudflare is reachable: if it's a free WARP on Cloudflare's
     /// default protocol with a MASQUE key, get it a WireGuard key now (`Warp.setupRekey`) and
     /// connect again. Saves a second trip to a hotspot later on a network that only lets
-    /// WireGuard through. If WireGuard then doesn't connect here, puts MASQUE back. nil if WARP ends
-    /// connected, else what to tell the user.
-    private func rekeyIfFresh(_ progress: @escaping (String) -> Void) -> String? {
+    /// WireGuard through. If WireGuard then doesn't connect here, puts MASQUE back, unless the
+    /// user was sent to a hotspot for this key (`job.trip`). nil if WARP ends connected.
+    private func rekeyIfFresh(_ job: WarpJob) -> Warp.Failure? {
         guard let id = Warp.setupRekeyNeeded() else { return nil }
-        let rekeyedFrom = Warp.setupRekey(id, progress: progress)
+        job.progress(.finishingSetup)
+        let rekeyedFrom = Warp.setupRekey(id, progress: job.progress)
+        // The hotspot card waits for exactly this.
+        if rekeyedFrom != nil { job.confirmSetup() }
         if Warp.status() == "Connected" { return nil } // nothing was done after all
-        progress("Reconnecting…")
-        if Warp.connect() != nil { return Controller.reconnectFailed }
+        job.progress(.reconnecting)
+        if Warp.connect() != nil { return .reconnectFailed }
         if Warp.waitConnected(30) { Log.write("WARP connected again \(rekeyedFrom != nil ? "over WireGuard" : "as before")"); return nil }
-        guard let before = rekeyedFrom else { return Controller.reconnectFailed }
+        guard let before = rekeyedFrom else { return .reconnectFailed }
+        if job.trip {
+            // The user was sent to a hotspot for this key, and it's what the blocked network
+            // needs (this hotspot may just have no IPv4). Keep it and the WireGuard protocol,
+            // say "Done" (`setupRekey` has just got the key, so it isn't read back), and turn
+            // WARP off rather than leave it dialing: back on the usual Wi-Fi, Splitwire turns
+            // WARP on by itself (`WarpResume`, which counts this "Disconnected" as its own to
+            // fix: the failure below sets `offByUs`).
+            Log.write("WARP: WireGuard didn't connect here; keeping the WireGuard key (the user came from the hotspot step)")
+            Warp.disconnect()
+            job.setupDone()
+            return .reconnectFailed
+        }
         // No endpoint search here: Splitwire started this, not the user, and on this network
         // MASQUE works, so put that back rather than spend minutes.
-        progress("Going back to MASQUE…")
+        job.progress(.restoringSettings)
         Warp.undoSetupRekey(before)
-        if Warp.connect() != nil { return Controller.reconnectFailed }
-        return Warp.waitConnected(30) ? nil : Controller.reconnectFailed
+        if Warp.connect() != nil { return .reconnectFailed }
+        return Warp.waitConnected(30) ? nil : .reconnectFailed
     }
 
     func warpFind() {
-        runWarp("Finding an endpoint…") { progress in self.search(progress) }
+        runWarp(.trying(i: 0, n: Warp.searchTries, started: Date())) { job in self.search(job) }
     }
 
     func warpDisconnect() {
-        runWarp(Controller.disconnecting) { _ in Warp.disconnect(); return nil }
+        runWarp(.turningOff) { _ in Warp.disconnect(); return nil }
     }
 
-    /// nil when an endpoint got through, else what to tell the user.
-    private func search(_ progress: @escaping (String) -> Void) -> String? {
+    /// nil when an endpoint got through, else why not.
+    private func search(_ job: WarpJob) -> Warp.Failure? {
         // The search uses WireGuard: without a WireGuard key no endpoint can work.
-        if let noKey = Warp.ensureWireGuardKey(progress: progress) { return noKey }
-        let n = min(16, Warp.candidates.count)
-        switch Warp.findEndpoint(maxTries: n, progress: { i, ep in progress("Trying \(ep) (\(i) of \(n))…") }) {
+        if case .failed(let detail) = Warp.ensureWireGuardKey(progress: job.progress) { return .noKey(detail) }
+        job.confirmSetup()
+        let started = Date()
+        switch Warp.findEndpoint(maxTries: Warp.searchTries, progress: { i, n in job.progress(.trying(i: i, n: n, started: started)) }) {
         case .success: return nil
-        case .failure(let e): return e.message
+        case .failure(let f): return f
         }
     }
 
-    /// Runs a WARP job off the main thread; `job` returns nil on success, else the message to show.
-    private func runWarp(_ start: String, _ job: @escaping (@escaping (String) -> Void) -> String?) {
-        guard model.warpBusy == nil else { return }
-        model.warpBusy = start
-        model.warpMessage = nil
-        let progress: (String) -> Void = { text in DispatchQueue.main.async { self.model.warpBusy = text } }
+    /// Runs a WARP job off the main thread; `body` returns nil on success, else why not.
+    /// `user`: the user started it (a click), so an earlier notice goes, and Splitwire no longer
+    /// turns WARP on by itself. Splitwire's own automatic steps leave both alone. `resume`: an
+    /// attempt to turn WARP on again by itself (`WarpResume`).
+    private func runWarp(_ start: WarpActivity, user: Bool = true, resume: Bool = false, _ body: @escaping (WarpJob) -> Warp.Failure?) {
+        guard model.warpActivity == nil else { return }
+        let m = model
+        let trip = m.keepsSetupKey // before a click clears the notice and the resume
+        if user { disarmResume("the user started a WARP action") }
+        m.warpActivity = start
+        m.warpProblem = nil
+        if user { m.warpNotice = nil }
+        warpJobSerial += 1
+        // Main only: "Done" was shown during this job, so its later failure isn't.
+        final class Flag { var on = false }
+        let doneShown = Flag()
+        let job = WarpJob(
+            hotspot: m.needsHotspot,
+            trip: trip,
+            progress: { a in DispatchQueue.main.async { if m.warpActivity != nil { m.warpActivity = a } } },
+            done: { DispatchQueue.main.async {
+                doneShown.on = true
+                self.setupDoneShown()
+            } })
         DispatchQueue.global(qos: .userInitiated).async {
-            let error = job(progress)
+            let failure = body(job)
             DispatchQueue.main.async {
-                self.model.warpBusy = nil
+                m.warpActivity = nil
+                self.warpJobSerial += 1
+                self.warpJobEnded(failure, resume: resume, doneShown: doneShown.on)
                 self.refreshWarp()
-                self.model.warpMessage = error
+                self.recheckHotspot()
             }
+        }
+    }
+
+    /// Main. A job said the one-time setup is done: "Done. WARP is set up.", and Splitwire turns
+    /// WARP on again by itself back on the usual Wi-Fi.
+    func setupDoneShown() {
+        let m = model
+        m.warpNotice = .setupDone
+        m.hotspotTrip = false // "Done" says when to go back; "WARP is on" after a trip mustn't follow
+        m.sentToHotspot = false
+        setNeedsHotspot(false, why: "the one-time setup is done")
+        armResume("the one-time setup is done", keepsKey: true)
+    }
+
+    /// Main. A job ended (after `setupDoneShown`, if it said "Done").
+    func warpJobEnded(_ failure: Warp.Failure?, resume: Bool, doneShown: Bool) {
+        let m = model
+        if resume {
+            resumeEnded(failure)
+        } else {
+            if let failure, m.warpResume.armed {
+                // Splitwire left WARP off after "Done": turning it on again is ours to do.
+                m.warpResume.offByUs = true
+                Log.write("WARP auto-resume: a job ended with \(failure); WARP may be off because of Splitwire")
+            }
+            finishWarp(failure, doneShown: doneShown)
+        }
+        m.warpResume.notConnectedSince = nil // the 30 s start again from now
+        m.warpResume.userOffSince = nil
+    }
+
+    /// Main. Turns how a job ended into the card to show.
+    func finishWarp(_ failure: Warp.Failure?, doneShown: Bool) {
+        guard let failure else { return }
+        if case .noEndpoint = failure { model.noAddressCount += 1 }
+        // "Done. WARP is set up." wins over anything else from the same job (for example a
+        // hotspot without IPv4, where WireGuard then can't connect): the user can leave.
+        if doneShown { Log.write("WARP job ended with \(failure) after the setup was done; not shown"); return }
+        if case .noKey(let detail) = failure {
+            setNeedsHotspot(true, why: detail, detail: detail)
+            return
+        }
+        guard let p = failure.problem else { return }
+        model.warpProblem = p
+        if case .notSetUp = p { model.hotspotTrip = true; model.sentToHotspot = true }
+    }
+
+    // MARK: Opening things (main)
+
+    /// "Open WARP": Cloudflare's app, where its terms and its own messages are.
+    func openWarpApp() {
+        let ws = NSWorkspace.shared
+        let url = FileManager.default.fileExists(atPath: Warp.appPath)
+            ? URL(fileURLWithPath: Warp.appPath)
+            : ws.urlForApplication(withBundleIdentifier: Warp.appBundleID)
+        guard let url else { Log.write("Open WARP: Cloudflare WARP.app not found"); return }
+        ws.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration()) { _, error in
+            if let error { Log.write("Open WARP: \(error.localizedDescription)") }
+        }
+    }
+
+    /// "Help": the picture guide inside the app, in the system image viewer. Works offline.
+    func openHelp() {
+        if let url = Bundle.main.url(forResource: "Start here (Mac)", withExtension: "png") {
+            NSWorkspace.shared.open(url)
+        } else {
+            Log.write("Help: Start here (Mac).png is missing from the app")
+            if let res = Bundle.main.resourceURL { NSWorkspace.shared.open(res) }
         }
     }
 
@@ -646,10 +975,13 @@ final class Controller {
 
 struct WarpGetError: Error {
     let text: String
-    /// Fits inside parentheses mid-sentence: "Couldn't download WARP (the request timed out)."
-    init(_ text: String) {
+    /// Something other than Cloudflare's signed installer came back (a sign-in or block page).
+    let notCloudflare: Bool
+    /// Fits after a colon: "Couldn't download WARP: the request timed out".
+    init(_ text: String, notCloudflare: Bool = false) {
         var t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         while t.hasSuffix(".") { t.removeLast() }
         self.text = t.prefix(1).lowercased() + t.dropFirst()
+        self.notCloudflare = notCloudflare
     }
 }

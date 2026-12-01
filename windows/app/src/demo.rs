@@ -11,17 +11,28 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use splitwire_core::controller::{CheckPath, Command, GetWarp, Phase, State, WarpJob, WarpState};
+use splitwire_core::controller::{
+    connect_seconds, Activity, CheckPath, Command, GetWarp, Notice, Phase, Problem, State, Step, WarpJob, WarpState,
+};
 use splitwire_core::probe::{SiteResult, Verdict};
 use splitwire_core::settings::DEFAULT_FLAGS;
 
 pub const STATES: &[&str] = &[
-    "off", "starting", "on-mixed", "warp-on", "warp-connecting", "both-on", "warp-missing", "warp-downloading", "warp-installing", "failed", "vpn-warpfail",
-    "many-sites", "flags-error",
+    "off", "starting", "on-mixed", "warp-on", "warp-connecting", "warp-trying", "warp-looking", "both-on",
+    "warp-missing", "warp-downloading", "warp-download-hotspot", "warp-installing", "download-blocked", "download-signin",
+    "install-failed", "install-busy", "checking", "not-responding", "not-set-up", "setup-status", "refused",
+    "warp-setup", "warp-reconnecting", "warp-restoring", "hotspot", "hotspot-again", "hotspot-running", "hotspot-setup",
+    "hotspot-connected", "hotspot-not-set-up",
+    "setup-done", "setup-done-on", "setup-done-waiting", "setup-done-off", "after-hotspot", "after-hotspot-connecting",
+    "no-address", "no-address-3", "reconnect-failed", "keeps-other", "disconnect-failed",
+    "warp-partly", "warp-own", "stopping", "turning-off", "failed", "failed-av", "vpn", "vpn-warpfail", "many-sites",
+    "flags-error",
 ];
 
 const ENDPOINT: &str = "188.114.97.1:854";
-const SEARCH_FAILED: &str = "No endpoint got through. The network seems to block WARP by address; the log lists the ones tried.";
+/// The search size and time budget the controller uses (`search_size()` is not called here:
+/// it reads splitwire-core's candidate list, which is fine, but the demo keeps to constants).
+const N: usize = 16;
 
 /// `settings::default_routed()`'s list (the 45 macOS domains), copied: that function is
 /// implemented in parallel and must not be called from the demo.
@@ -81,7 +92,7 @@ fn results_for(path: CheckPath) -> Vec<SiteResult> {
 fn path_of(s: &State) -> Option<CheckPath> {
     if s.phase == Phase::On {
         Some(CheckPath::Bypass)
-    } else if s.warp.busy.is_none() && s.warp.status.as_deref() == Some("Connected") && s.warp.full_tunnel {
+    } else if s.warp.activity.is_none() && s.warp.status.as_deref() == Some("Connected") && s.warp.full_tunnel {
         Some(CheckPath::Warp)
     } else {
         None
@@ -100,6 +111,7 @@ fn base() -> State {
         last_check: None,
         checking: false,
         note: None,
+        ciadpi_blocked: false,
         warp: WarpState {
             installed: true,
             loaded: true,
@@ -107,6 +119,8 @@ fn base() -> State {
             endpoint: Some(ENDPOINT.into()),
             mode: Some("WarpWithDnsOverHttps".into()),
             full_tunnel: true,
+            connect_s: connect_seconds(N),
+            search_s: splitwire_core::controller::seconds_left(0, N),
             ..Default::default()
         },
         flags: DEFAULT_FLAGS.into(),
@@ -124,10 +138,25 @@ fn base() -> State {
     }
 }
 
+fn act(step: Step) -> Option<Activity> { Some(Activity::new(step)) }
+
 fn sample(name: &str) -> State {
     let mut s = base();
     let on = |s: &mut State| { s.phase = Phase::On; s.want_on = true; s.active_port = Some(1080); };
     let warp_on = |s: &mut State| s.warp.status = Some("Connected".into());
+    let missing = |get: GetWarp| WarpState {
+        installed: false,
+        loaded: true,
+        get,
+        connect_s: connect_seconds(N),
+        search_s: splitwire_core::controller::seconds_left(0, N),
+        ..Default::default()
+    };
+    let job = |s: &mut State, kind: WarpJob, step: Step| {
+        s.warp.status = Some("Connecting".into());
+        s.warp.job = Some(kind);
+        s.warp.activity = act(step);
+    };
     match name {
         "starting" => { s.phase = Phase::Starting; s.want_on = true; s.busy = true; }
         "on-mixed" => {
@@ -141,14 +170,14 @@ fn sample(name: &str) -> State {
             s.results = all_open();
             s.last_check = Some(now() - 20);
         }
-        "warp-connecting" => {
+        "warp-connecting" => job(&mut s, WarpJob::Connect, Step::Connecting { saved: true, max_s: connect_seconds(N) }),
+        "warp-trying" => {
             on(&mut s);
             s.results = mixed();
             s.last_check = Some(now() - 70);
-            s.warp.status = Some("Connecting".into());
-            s.warp.busy = Some("Trying 188.114.98.1:500 (2 of 16)…".into());
-            s.warp.job = Some(WarpJob::Connect);
+            job(&mut s, WarpJob::Connect, trying(3));
         }
+        "warp-looking" => job(&mut s, WarpJob::Find, trying(0)),
         "both-on" => {
             on(&mut s);
             warp_on(&mut s);
@@ -159,16 +188,93 @@ fn sample(name: &str) -> State {
             on(&mut s);
             s.results = mixed();
             s.last_check = Some(now() - 40);
-            s.warp = WarpState { installed: false, loaded: true, ..Default::default() };
+            s.warp = missing(GetWarp::Idle);
         }
-        "warp-downloading" => {
-            s.warp = WarpState { installed: false, loaded: true, get: GetWarp::Downloading, get_mb: 23, ..Default::default() };
+        "warp-downloading" => { s.warp = missing(GetWarp::Downloading); s.warp.get_mb = 23; }
+        "warp-download-hotspot" => { s.warp = missing(GetWarp::Downloading); s.warp.get_mb = 41; s.warp.hotspot_trip = true; }
+        "warp-installing" => s.warp = missing(GetWarp::Installing),
+        "download-blocked" => {
+            s.warp = missing(GetWarp::Idle);
+            s.warp.problem = Some(Problem::DownloadBlocked { sign_in: false, detail: "Connection timed out after 20001 milliseconds".into() });
+            s.warp.hotspot_trip = true;
         }
-        "warp-installing" => {
-            s.warp = WarpState { installed: false, loaded: true, get: GetWarp::Installing, ..Default::default() };
+        "download-signin" => {
+            s.warp = missing(GetWarp::Idle);
+            s.warp.problem = Some(Problem::DownloadBlocked {
+                sign_in: true,
+                detail: "what came back isn't Cloudflare's installer; the network may have replaced it".into(),
+            });
+            s.warp.hotspot_trip = true;
         }
-        "failed" => {
-            s.phase = Phase::Failed("ciadpi exited (status 9): listen: Address already in use".into());
+        "install-failed" => { s.warp = missing(GetWarp::Idle); s.warp.problem = Some(Problem::InstallFailed { code: Some(1603) }); }
+        "install-busy" => { s.warp = missing(GetWarp::Idle); s.warp.problem = Some(Problem::InstallFailed { code: Some(1618) }); }
+        "checking" => { s.warp.loaded = false; s.warp.status = None; }
+        "not-responding" => s.warp.status = None,
+        "not-set-up" => {
+            s.warp.problem = Some(Problem::NotSetUp { detail: "Error: Missing registration. Accept the terms first.".into() });
+            s.warp.hotspot_trip = true;
+        }
+        "setup-status" => { s.warp.status = Some("RegistrationMissing".into()); s.warp.hotspot_trip = true; }
+        "refused" => s.warp.problem = Some(Problem::Refused { detail: Some("warp-cli connect failed.".into()) }),
+        "warp-setup" => { warp_on(&mut s); s.warp.job = Some(WarpJob::Setup); s.warp.activity = act(Step::FinishingSetup); }
+        "warp-reconnecting" => job(&mut s, WarpJob::Connect, Step::Reconnecting),
+        "warp-restoring" => job(&mut s, WarpJob::Setup, Step::RestoringSettings),
+        "hotspot" => hotspot(&mut s, 1),
+        "hotspot-again" => hotspot(&mut s, 3),
+        "hotspot-running" => { hotspot(&mut s, 1); job(&mut s, WarpJob::Connect, Step::Connecting { saved: true, max_s: connect_seconds(N) }); }
+        "hotspot-setup" => { hotspot(&mut s, 1); job(&mut s, WarpJob::Connect, Step::FinishingSetup); }
+        "hotspot-connected" => {
+            hotspot(&mut s, 1);
+            warp_on(&mut s);
+            s.results = all_open();
+            s.last_check = Some(now() - 10);
+        }
+        "hotspot-not-set-up" => {
+            hotspot(&mut s, 1);
+            s.warp.problem = Some(Problem::NotSetUp { detail: "Error: Missing registration. Accept the terms first.".into() });
+        }
+        "setup-done" => { job(&mut s, WarpJob::Connect, trying(2)); s.warp.notice = Some(Notice::SetupDone); }
+        // Right after "Done", still on the hotspot: WARP is on there.
+        "setup-done-on" => {
+            warp_on(&mut s);
+            s.results = all_open();
+            s.last_check = Some(now() - 5);
+            s.warp.notice = Some(Notice::SetupDone);
+        }
+        // Back on the usual Wi-Fi: WARP redials until Splitwire's automatic search starts.
+        "setup-done-waiting" => { s.warp.status = Some("Connecting".into()); s.warp.notice = Some(Notice::SetupDone); }
+        // Still on a hotspot without IPv4: WireGuard didn't connect there, so WARP was left off.
+        "setup-done-off" => s.warp.notice = Some(Notice::SetupDone),
+        "after-hotspot" => {
+            warp_on(&mut s);
+            s.results = all_open();
+            s.last_check = Some(now() - 5);
+            s.warp.notice = Some(Notice::OnAfterHotspot);
+        }
+        // Back on the usual Wi-Fi with the notice kept (Splitwire turns WARP on by itself): the
+        // panel shows the real status, never "WARP is on".
+        "after-hotspot-connecting" => { s.warp.status = Some("Connecting".into()); s.warp.notice = Some(Notice::OnAfterHotspot); }
+        "no-address" => { s.warp.problem = Some(Problem::NoAddress { tried: 16, in_a_row: 1 }); s.warp.endpoint = None; }
+        "no-address-3" => {
+            on(&mut s);
+            s.results = mixed();
+            s.last_check = Some(now() - 30);
+            s.warp.problem = Some(Problem::NoAddress { tried: 16, in_a_row: 3 });
+        }
+        "reconnect-failed" => s.warp.problem = Some(Problem::ReconnectFailed),
+        "keeps-other" => s.warp.problem = Some(Problem::KeepsOtherSetting { version: Some("2025.9.558.0".into()) }),
+        "disconnect-failed" => { warp_on(&mut s); s.warp.problem = Some(Problem::DisconnectFailed); }
+        "warp-partly" => { warp_on(&mut s); s.warp.mode = Some("DnsOverHttps".into()); s.warp.full_tunnel = false; }
+        "warp-own" => s.warp.status = Some("Connecting".into()),
+        "stopping" => job(&mut s, WarpJob::Find, Step::Stopping),
+        "turning-off" => { warp_on(&mut s); s.warp.job = Some(WarpJob::Disconnect); s.warp.activity = act(Step::TurningOff); }
+        "failed" | "failed-av" => {
+            s.phase = Phase::Failed(if name == "failed" {
+                "ciadpi exited (status 9): listen: Address already in use".into()
+            } else {
+                "could not start ciadpi (C:\\Splitwire\\ciadpi.exe): The system cannot find the file specified. (os error 2)".into()
+            });
+            s.ciadpi_blocked = name == "failed-av";
             s.want_on = true;
             warp_on(&mut s);
             s.results = all_open();
@@ -184,11 +290,13 @@ fn sample(name: &str) -> State {
             s.sites = all.iter().map(|x| x.host.clone()).collect();
             s.results = all;
         }
-        "vpn-warpfail" => {
+        "vpn" | "vpn-warpfail" => {
             on(&mut s);
-            s.note = Some("A VPN connection (Work VPN) is active, so the bypass may not apply.".into());
-            s.warp.endpoint = None;
-            s.warp.message = Some(SEARCH_FAILED.into());
+            s.note = Some("Another VPN (Work VPN) is on, so the bypass may not work. Turn that VPN off to use the bypass.".into());
+            if name == "vpn-warpfail" {
+                s.warp.endpoint = None;
+                s.warp.problem = Some(Problem::NoAddress { tried: 16, in_a_row: 1 });
+            }
         }
         "flags-error" => {
             s.flags_error = Some("ciadpi refused to start: invalid value: --tlsrec 1+x".into());
@@ -197,6 +305,17 @@ fn sample(name: &str) -> State {
     }
     s.check_path = path_of(&s);
     s
+}
+
+fn trying(i: usize) -> Step {
+    Step::Trying { i, n: N, left_s: splitwire_core::controller::seconds_left(i, N) }
+}
+
+/// The one-time hotspot card (`failures`: times the setup step failed).
+fn hotspot(s: &mut State, failures: u32) {
+    s.warp.needs_hotspot = true;
+    s.warp.needs_hotspot_failures = failures;
+    s.warp.hotspot_detail = Some("Failed to communicate with the WARP API".into());
 }
 
 impl Demo {
@@ -256,32 +375,24 @@ impl Demo {
             Command::SetLogin(b) => self.update(|s| s.login_enabled = b),
             Command::WarpConnect => self.warp_job(WarpJob::Connect),
             Command::WarpFind => self.warp_job(WarpJob::Find),
+            Command::WarpStop => self.stop(),
             Command::WarpDisconnect => {
-                let job = self.state().warp.job;
-                match job {
-                    Some(WarpJob::Disconnect) => {}
-                    Some(_) => {
-                        self.update(|s| { s.warp.busy = Some("Stopping…".into()); s.warp.stopping = true; });
-                        self.later(600, |s| {
-                            s.warp.busy = None;
-                            s.warp.job = None;
-                            s.warp.stopping = false;
-                            s.warp.status = Some("Disconnected".into());
-                        });
-                    }
-                    None => {
-                        self.update(|s| { s.warp.busy = Some("Disconnecting…".into()); s.warp.job = Some(WarpJob::Disconnect); });
-                        self.later(700, |s| {
-                            s.warp.busy = None;
-                            s.warp.job = None;
-                            s.warp.status = Some("Disconnected".into());
-                        });
-                    }
+                if self.state().warp.job.is_some() {
+                    self.stop();
+                    return;
                 }
+                self.update(|s| { s.warp.activity = act(Step::TurningOff); s.warp.job = Some(WarpJob::Disconnect); s.warp.notice = None; });
+                self.later(700, |s| {
+                    s.warp.activity = None;
+                    s.warp.job = None;
+                    s.warp.status = Some("Disconnected".into());
+                });
             }
+            Command::DismissNotice => self.update(|s| s.warp.notice = None),
+            Command::OpenInstaller => {}
             Command::GetWarp => {
                 if self.state().warp.installed || self.state().warp.get != GetWarp::Idle { return; }
-                self.update(|s| { s.warp.get = GetWarp::Downloading; s.warp.get_mb = 0; s.warp.message = None; });
+                self.update(|s| { s.warp.get = GetWarp::Downloading; s.warp.get_mb = 0; s.warp.problem = None; });
                 for (i, mb) in [9u64, 23, 41, 58].into_iter().enumerate() {
                     self.later(400 * (i as u64 + 1), move |s| s.warp.get_mb = mb);
                 }
@@ -292,28 +403,59 @@ impl Demo {
         }
     }
 
-    /// Connect: a short search, then connected on the saved endpoint. Find: a search that fails.
+    /// Connect: the first try, a short search, then connected on the saved endpoint (from the
+    /// hotspot card: "Done" first). Find: a search that fails.
     fn warp_job(&self, job: WarpJob) {
-        if !self.state().warp.installed || self.state().warp.busy.is_some() { return; }
-        let start = if job == WarpJob::Find { "Finding an endpoint…" } else { "Connecting…" };
+        let st = self.state();
+        if !st.warp.installed || st.warp.activity.is_some() { return; }
+        let hotspot = st.warp.needs_hotspot;
+        let first = if job == WarpJob::Find { trying(0) } else { Step::Connecting { saved: true, max_s: connect_seconds(N) } };
         self.update(move |s| {
-            s.warp.busy = Some(start.into());
+            s.warp.activity = act(first);
             s.warp.job = Some(job);
-            s.warp.message = None;
+            s.warp.problem = None;
+            s.warp.notice = None;
             s.warp.status = Some("Connecting".into());
         });
-        self.later(900, |s| if s.warp.busy.is_some() { s.warp.busy = Some("Trying 188.114.97.1:854 (1 of 16)…".into()) });
-        self.later(2200, move |s| {
+        if hotspot {
+            self.later(700, |s| s.warp.activity = act(Step::FinishingSetup));
+            self.later(1600, |s| {
+                s.warp.needs_hotspot = false;
+                s.warp.needs_hotspot_failures = 0;
+                s.warp.notice = Some(Notice::SetupDone);
+                s.warp.activity = act(Step::Connecting { saved: true, max_s: connect_seconds(N) });
+            });
+        }
+        for i in 1..=3usize {
+            self.later(900 + 600 * i as u64, move |s| {
+                if s.warp.job == Some(job) && s.warp.activity.is_some_and(|a| a.step.stoppable()) {
+                    s.warp.activity = act(trying(i));
+                }
+            });
+        }
+        self.later(3400, move |s| {
             if s.warp.job != Some(job) { return; } // stopped
-            s.warp.busy = None;
+            s.warp.activity = None;
             s.warp.job = None;
             if job == WarpJob::Find {
                 s.warp.status = Some("Disconnected".into());
-                s.warp.message = Some(SEARCH_FAILED.into());
+                s.warp.problem = Some(Problem::NoAddress { tried: N, in_a_row: 1 });
             } else {
                 s.warp.status = Some("Connected".into());
                 s.warp.endpoint = Some(ENDPOINT.into());
             }
+        });
+    }
+
+    /// Stop: only while trying addresses; WARP ends off.
+    fn stop(&self) {
+        let st = self.state();
+        if !st.warp.activity.is_some_and(|a| a.step.stoppable()) { return; }
+        self.update(|s| s.warp.activity = act(Step::Stopping));
+        self.later(600, |s| {
+            s.warp.activity = None;
+            s.warp.job = None;
+            s.warp.status = Some("Disconnected".into());
         });
     }
 
@@ -399,3 +541,39 @@ fn parse_hosts(text: &str) -> Vec<String> {
 
 #[cfg(test)]
 pub fn sample_for_test(name: &str) -> State { sample(name) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every sample serialises, with the typed WARP fields the panel reads.
+    #[test]
+    fn samples_serialise() {
+        for name in STATES {
+            let v = serde_json::to_value(sample(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let w = &v["warp"];
+            for key in ["activity", "problem", "notice", "needs_hotspot", "needs_hotspot_failures", "hotspot_trip", "connect_s"] {
+                assert!(w.get(key).is_some(), "{name}: warp.{key}");
+            }
+            assert!(w.get("busy").is_none() && w.get("message").is_none(), "{name}: no free text");
+        }
+        let v = serde_json::to_value(sample("warp-trying")).unwrap();
+        assert_eq!(v["warp"]["activity"]["kind"], "trying");
+        assert_eq!(v["warp"]["activity"]["i"], 3);
+        assert_eq!(v["warp"]["activity"]["left_s"], 308);
+        assert_eq!(v["warp"]["connect_s"], 374);
+        assert_eq!(serde_json::to_value(sample("no-address")).unwrap()["warp"]["problem"]["kind"], "no_address");
+        assert_eq!(serde_json::to_value(sample("setup-done")).unwrap()["warp"]["notice"], "setup_done");
+    }
+
+    /// Writes every sample as `{name: State}` to $SPLITWIRE_DEMO_JSON, for rendering the panel
+    /// in a browser: `SPLITWIRE_DEMO_JSON=/tmp/s.json cargo test -p splitwire dump_samples -- --ignored`.
+    #[test]
+    #[ignore = "writes a file; for the screenshot harness"]
+    fn dump_samples() {
+        let path = std::env::var("SPLITWIRE_DEMO_JSON").expect("SPLITWIRE_DEMO_JSON");
+        let all: serde_json::Map<String, serde_json::Value> =
+            STATES.iter().map(|n| (n.to_string(), serde_json::to_value(sample(n)).unwrap())).collect();
+        std::fs::write(path, serde_json::to_string_pretty(&all).unwrap()).unwrap();
+    }
+}

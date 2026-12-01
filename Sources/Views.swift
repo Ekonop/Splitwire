@@ -32,20 +32,24 @@ extension Animation {
 }
 
 extension Verdict {
-    var color: Color {
-        switch self {
-        case .pass: return Palette.good
-        case .blocked: return Palette.bad
-        case .unreachable: return Palette.warn
+    /// Only two words on screen: a site is open or it isn't. The reason is in the tooltip.
+    var color: Color { self == .pass ? Palette.good : Palette.bad }
+    var label: String { self == .pass ? "Open" : "Blocked" }
+}
+
+extension SiteResult {
+    /// A short plain reason for the row's tooltip ("Blocked: no answer").
+    var reason: String {
+        switch detail {
+        case "connection reset after the TLS hello", "empty reply": return "connection cut"
+        case "no answer (timed out)": return "no answer"
+        case "DNS lookup failed": return "name not found"
+        case "could not connect", "proxy could not connect (IP block or no network)": return "couldn't connect"
+        case "server reached (certificate problem)": return "reached, with a certificate problem"
+        default: return verdict == .pass ? "" : "no answer"
         }
     }
-    var label: String {
-        switch self {
-        case .pass: return "Open"
-        case .blocked: return "Blocked"
-        case .unreachable: return "Unreachable"
-        }
-    }
+    var tooltip: String { reason.isEmpty ? "\(host): \(verdict.label)" : "\(host): \(verdict.label) (\(reason))" }
 }
 
 extension AppModel {
@@ -53,7 +57,7 @@ extension AppModel {
     /// outline when off or busy, a dot when sites are blocked or the bypass failed.
     var menuMark: Brand.Style {
         if warpOn { return .filled }
-        if warpBusy != nil && warpWanted || warpStatus == "Connecting" { return .outline }
+        if warpActivity != nil && warpWanted || warpStatus == "Connecting" { return .outline }
         switch phase {
         case .off, .starting, .stopping: return .outline
         case .failed: return .alert
@@ -77,40 +81,16 @@ extension AppModel {
     /// Nothing is on: the menu bar icon is dimmed.
     var allOff: Bool { phase == .off && !warpOn && !warpWanted }
 
-    // WARP (the hero)
+    // WARP (the hero): the card's colour.
 
     var warpTint: Color {
-        if warpOn { return Palette.good }
-        if warpWanted { return Palette.ink }
-        return Palette.sub
-    }
-
-    var warpHeadline: String {
-        if !warpInstalled { return "WARP isn't installed" }
-        if let busy = warpBusy { return busy == Controller.disconnecting ? "Turning off…" : "Connecting…" }
-        switch warpStatus {
-        case "Connected"?: return "WARP is on"
-        case "Connecting"?: return "Connecting…"
-        case nil: return warpLoaded ? "WARP isn't answering" : "Checking WARP…"
-        default: return "WARP is off"
-        }
-    }
-
-    var warpSubline: String {
-        if !warpInstalled {
-            switch warpGet {
-            case .idle: return "Get Cloudflare's free WARP app to use it here. The bypass works without it."
-            case .downloading: return "Downloading Cloudflare's installer. It opens when it's done."
-            case .opened: return "Finish Cloudflare's installer (it asks for your password), then accept WARP's terms in its app. Splitwire picks it up from there."
-            }
-        }
-        if let busy = warpBusy { return busy == Controller.disconnecting ? "Disconnecting from Cloudflare." : busy }
-        let ep = warpEndpoint.map { "via \($0)" }
-        switch warpStatus {
-        case "Connected"?: return ep ?? "All traffic goes through Cloudflare."
-        case "Connecting"?: return warpEndpoint == nil ? "Its default addresses may be blocked here." : (ep ?? "")
-        case nil: return warpLoaded ? "warp-cli did not answer." : " "
-        default: return phase == .on ? "The bypass handles blocked sites." : "Traffic goes direct."
+        let c = warpCard
+        switch c.orb ?? c.tone {
+        case .on: return Palette.good
+        case .good: return Palette.good
+        case .partly, .problem: return Palette.warn
+        case .busy: return Palette.ink
+        case .plain: return warpWanted ? Palette.ink : Palette.sub
         }
     }
 
@@ -131,20 +111,13 @@ extension AppModel {
 
     var bypassStatus: String {
         switch phase {
-        case .off: return "Off"
+        case .off: return "Off · for websites blocked by name"
         case .starting: return "Turning on…"
         case .stopping: return "Turning off…"
-        case .failed: return "Stopped after an error"
-        case .on: return onlyRouted ? "On for listed domains" : "On for web traffic"
-        }
-    }
-
-    var tooltip: String {
-        let warp = warpOn ? "WARP on" : "WARP off"
-        switch phase {
-        case .on where !results.isEmpty: return "Splitwire: \(warp), bypass on, \(passCount) of \(results.count) test sites open"
-        case .on: return "Splitwire: \(warp), bypass on"
-        default: return "Splitwire: \(warp)"
+        case .failed: return "Stopped"
+        case .on:
+            if !results.isEmpty && passCount < results.count { return "On · \(passCount) of \(results.count) test sites open" }
+            return onlyRouted ? "On for your chosen sites" : "On for all websites"
         }
     }
 }
@@ -153,13 +126,133 @@ extension AppModel {
 
 struct Card<Content: View>: View {
     var padding: CGFloat = 14
+    /// A tinted panel (green for a success notice).
+    var tint: Color?
     @ViewBuilder var content: Content
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
         content
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Palette.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Palette.hairline))
+            .background(Palette.card, in: shape)
+            .overlay(shape.fill(tint?.opacity(0.07) ?? .clear).allowsHitTesting(false))
+            .overlay(shape.strokeBorder(tint?.opacity(0.55) ?? Palette.hairline))
+    }
+}
+
+/// Numbered steps: a circle with the number, then the text. The active step is inked and
+/// carries what is happening now (and its bar) under it.
+struct StepList: View {
+    let steps: [String]
+    var active: Int?
+    var activity: String?
+    var bar: WarpCard.Bar?
+    var smallPicture = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            ForEach(Array(steps.enumerated()), id: \.offset) { i, step in
+                let n = i + 1
+                let isActive = active == n
+                HStack(alignment: .firstTextBaseline, spacing: 9) {
+                    Text("\(n)")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(isActive ? Palette.bg : Palette.ink)
+                        .frame(width: 18, height: 18)
+                        .background(Circle().fill(isActive ? Palette.ink : Palette.raised2))
+                        .alignmentGuide(.firstTextBaseline) { d in d[.bottom] - 5 }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(step)
+                            .font(.system(size: 12.5, weight: isActive ? .semibold : .regular))
+                            .foregroundStyle(active == nil || isActive ? Palette.ink : Palette.sub)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if isActive, let activity {
+                            Text(activity).font(.system(size: 11.5)).foregroundStyle(Palette.sub)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if let bar { WarpBar(bar: bar) }
+                        }
+                        if smallPicture && n == steps.count {
+                            HotspotPicture().frame(width: 150)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The waiting bar: moving when the length is unknown, filled to i of n in a search.
+struct WarpBar: View {
+    let bar: WarpCard.Bar
+    var body: some View {
+        Group {
+            switch bar {
+            case .indeterminate: ProgressView().progressViewStyle(.linear)
+            case .fraction(let f): ProgressView(value: min(max(f, 0), 1)).progressViewStyle(.linear)
+            }
+        }
+        .tint(Palette.ink)
+        .controlSize(.small)
+    }
+}
+
+/// The one-time hotspot picture: a laptop on the phone's hotspot reaching Cloudflare.
+/// Black lines in light mode, white in dark (both shipped in the app's Resources).
+struct HotspotPicture: View {
+    @Environment(\.colorScheme) private var scheme
+    private static let light = load("hotspot-once-light")
+    private static let dark = load("hotspot-once-dark")
+    private static func load(_ name: String) -> NSImage? {
+        Bundle.main.url(forResource: name, withExtension: "png").flatMap { NSImage(contentsOf: $0) }
+    }
+    var body: some View {
+        if let img = scheme == .dark ? Self.dark : Self.light {
+            Image(nsImage: img)
+                .resizable()
+                .interpolation(.high)
+                .aspectRatio(contentMode: .fit)
+                .frame(maxWidth: 300)
+                .accessibilityLabel("This computer on your phone's hotspot, reaching Cloudflare through the phone")
+        }
+    }
+}
+
+/// "What does this mean?": a plain explanation, then a grey "Technical details" line. Local
+/// text only, never a link: the networks where it's needed often block the web pages.
+struct Explainer: View {
+    @Binding var open: Bool
+    var explain: String?
+    var more: String?
+    var detail: String?
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button { withAnimation(.smooth) { open.toggle() } } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .bold))
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                    Text("What does this mean?").font(.system(size: 12, weight: .medium))
+                }
+                .foregroundStyle(Palette.sub)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(open ? "Open" : "Closed")
+            if open {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let explain { Text(explain).font(.system(size: 12)).foregroundStyle(Palette.ink) }
+                    if let more { Text(more).font(.system(size: 12)).foregroundStyle(Palette.ink) }
+                    if let detail {
+                        Text("Technical details: \(detail)")
+                            .font(.system(size: 10.5)).foregroundStyle(Palette.sub)
+                            .textSelection(.enabled)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
     }
 }
 
@@ -331,8 +424,51 @@ struct PopoverView: View {
     /// Snapshots only: show the test sites open or closed without touching the stored choice.
     var sitesOpenOverride: Bool?
     private var sitesOpen: Bool { sitesOpenOverride ?? sitesOpenStored }
+    /// "What does this mean?" on the WARP card and on the bypass card.
+    @State private var explainOpen: Bool
+    @State private var bypassExplainOpen: Bool
+
+    /// Scrolls when taller than the screen (a card with steps and a picture on a 13-inch Mac).
+    /// Snapshots turn it off to render everything.
+    private let fitsScreen: Bool
+    /// Snapshots only: the screen height to fit.
+    private let maxHeightOverride: CGFloat?
+    @State private var contentHeight: CGFloat = 0
+
+    init(sitesOpenOverride: Bool? = nil, explainOpen: Bool = false, fitsScreen: Bool = true, maxHeightOverride: CGFloat? = nil) {
+        self.sitesOpenOverride = sitesOpenOverride
+        self.fitsScreen = fitsScreen
+        self.maxHeightOverride = maxHeightOverride
+        _explainOpen = State(initialValue: explainOpen)
+        _bypassExplainOpen = State(initialValue: explainOpen)
+    }
+
+    private var maxHeight: CGFloat {
+        maxHeightOverride ?? max(400, (NSScreen.main?.visibleFrame.height ?? 800) - 40)
+    }
 
     var body: some View {
+        if fitsScreen {
+            ScrollView(.vertical) {
+                content.background(GeometryReader { g in
+                    Color.clear.preference(key: ContentHeight.self, value: g.size.height)
+                })
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(width: 360, height: min(max(contentHeight, 1), maxHeight))
+            .background(Palette.bg)
+            .onPreferenceChange(ContentHeight.self) { contentHeight = $0 }
+        } else {
+            content
+        }
+    }
+
+    private struct ContentHeight: PreferenceKey {
+        static var defaultValue: CGFloat = 0
+        static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 10) {
             header
             hero
@@ -345,11 +481,14 @@ struct PopoverView: View {
         .background(Palette.bg)
         .animation(.smooth, value: m.phase)
         .animation(.smooth, value: m.warpStatus)
-        .animation(.smooth, value: m.warpBusy)
+        .animation(.smooth, value: m.warpActivity)
+        .animation(.smooth, value: m.warpProblem)
+        .animation(.smooth, value: m.warpNotice)
+        .animation(.smooth, value: m.needsHotspot)
         .animation(.smooth, value: m.results.map(\.host))
         .background {
             // ⌘T: WARP, ⌘B: the bypass.
-            Button("") { m.toggleWarp() }.keyboardShortcut("t").disabled(!m.warpInstalled || !m.warpLoaded).opacity(0).allowsHitTesting(false)
+            Button("") { m.toggleWarp() }.keyboardShortcut("t").disabled(!m.warpSwitchEnabled).opacity(0).allowsHitTesting(false)
             Button("") { m.toggle() }.keyboardShortcut("b").disabled(m.busy).opacity(0).allowsHitTesting(false)
         }
     }
@@ -367,68 +506,85 @@ struct PopoverView: View {
         .padding(.horizontal, 4).padding(.top, 2)
     }
 
-    // WARP: the main switch.
+    // WARP: the main switch, and one card for whatever is going on.
     private var hero: some View {
-        Card(padding: 16) {
+        let c = m.warpCard
+        return Card(padding: 16, tint: c.tone == .good ? Palette.good : nil) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .center) {
-                    Orb(symbol: m.warpOn ? "checkmark.shield.fill" : (m.warpWanted ? "shield" : "shield.slash"),
-                        tint: m.warpTint, live: m.warpOn, busy: m.warpBusy != nil || m.warpStatus == "Connecting")
+                    Orb(symbol: c.symbol, tint: m.warpTint, live: (c.orb ?? c.tone) == .on,
+                        busy: m.warpActivity != nil || m.warpStatus == "Connecting")
                     Spacer()
                     if m.warpInstalled {
                         Toggle("WARP", isOn: Binding(get: { m.warpWanted }, set: { m.setWarp($0) }))
                             .toggleStyle(SpringSwitch(large: true))
                             .labelsHidden()
-                            .disabled(!m.warpLoaded || m.warpBusy != nil)
-                            .help("Turn Cloudflare WARP on or off (⌘T)")
+                            .disabled(!m.warpSwitchEnabled)
+                            .help(m.warpActivity != nil ? "Locked while Splitwire works on WARP" : "Turn Cloudflare WARP on or off (⌘T)")
                     }
                 }
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 4) {
                     // Word roll: the new headline pushes the old one up.
                     ZStack(alignment: .leading) {
-                        Text(m.warpHeadline)
-                            .font(.system(size: 22, weight: .heavy))
-                            .kerning(-0.6)
+                        Text(c.title)
+                            .font(.system(size: c.title.count > 20 ? 18 : 22, weight: .heavy))
+                            .kerning(c.title.count > 20 ? -0.4 : -0.6)
                             .foregroundStyle(Palette.ink)
-                            .id(m.warpHeadline)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .id(c.title)
                             .transition(.push(from: .bottom))
                     }
                     .clipped()
-                    .animation(.bouncy, value: m.warpHeadline)
-                    Text(m.warpSubline)
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(Palette.sub)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .contentTransition(.opacity)
+                    .animation(.bouncy, value: c.title)
+                    if !c.body.isEmpty {
+                        Text(c.body)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(Palette.sub)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .contentTransition(.opacity)
+                    }
+                    if let extra = c.extra {
+                        Text(extra)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(Palette.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.top, 2)
+                    }
                 }
-                if !m.warpInstalled {
-                    Group {
-                        switch m.warpGet {
-                        case .idle: Button("Get Cloudflare WARP") { m.getWarp() }
-                        case .downloading(let percent): Button("Downloading… \(percent)%") {}.disabled(true)
-                        case .opened: Button("Open the Installer Again") { m.getWarp() }
-                        }
+                if let bar = c.bar, c.activeStep == nil {
+                    WarpBar(bar: bar).transition(.opacity)
+                }
+                if c.picture == .full {
+                    HotspotPicture().frame(maxWidth: .infinity)
+                }
+                if !c.steps.isEmpty {
+                    StepList(steps: c.steps, active: c.activeStep, activity: c.activity, bar: c.bar,
+                             smallPicture: c.picture == .small)
+                }
+                if c.primary != nil || c.secondary != nil {
+                    HStack(spacing: 8) {
+                        if let b = c.primary { cardButton(b, primary: true) }
+                        if let b = c.secondary { cardButton(b, primary: false) }
                     }
-                    .buttonStyle(Pill())
-                    .help("Downloads Cloudflare's WARP installer (about 180 MB) and opens it")
-                } else if m.warpBusy == nil {
-                    Button { m.warpFind() } label: {
-                        Label("Find a working endpoint", systemImage: "magnifyingglass")
-                    }
-                    .buttonStyle(Pill(primary: false))
-                    .disabled(!m.warpLoaded)
-                    .help("Tries WARP endpoints over WireGuard until one connects. Can take a few minutes.")
                     .transition(.opacity.combined(with: .scale(scale: 0.95)))
                 }
-                if let msg = m.warpMessage {
-                    Banner(symbol: "exclamationmark", text: msg, color: Palette.warn)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
+                if c.hasExplainer {
+                    Explainer(open: $explainOpen, explain: c.explain, more: c.explainMore, detail: c.detail)
                 }
             }
         }
+        .onChange(of: c.situation) { _, _ in explainOpen = false }
     }
 
-    // The ByeDPI bypass: secondary.
+    private func cardButton(_ b: WarpCard.Button, primary: Bool) -> some View {
+        Button(b.title) { m.perform(b.action) }
+            .buttonStyle(Pill(primary: primary))
+            .disabled(!b.enabled)
+            .help(b.help ?? "")
+    }
+
+    // The bypass: secondary.
     private var bypass: some View {
         Card {
             VStack(alignment: .leading, spacing: 10) {
@@ -441,22 +597,35 @@ struct PopoverView: View {
                         .contentTransition(.symbolEffect(.replace))
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Bypass").font(.system(size: 13.5, weight: .bold)).foregroundStyle(Palette.ink)
-                        Text("ByeDPI · \(m.bypassStatus)").font(.system(size: 11.5)).foregroundStyle(Palette.sub)
+                        Text(m.bypassStatus).font(.system(size: 11.5)).foregroundStyle(Palette.sub)
                             .contentTransition(.opacity)
                     }
                     Spacer(minLength: 8)
                     if m.busy { ProgressView().controlSize(.small).transition(.opacity) }
-                    Toggle("Bypass", isOn: Binding(get: { m.phase == .on || m.phase == .starting }, set: { m.setOn($0) }))
+                    Toggle("Bypass", isOn: Binding(get: { m.bypassIsOn }, set: { m.setOn($0) }))
                         .toggleStyle(SpringSwitch())
                         .labelsHidden()
                         .disabled(m.busy)
-                        .help("Turn the ByeDPI bypass on or off (⌘B)")
+                        .help("Opens websites this network blocks by name. Not for apps or games. (⌘B)")
                 }
                 if case .failed(let msg) = m.phase {
-                    Banner(symbol: "xmark", text: msg, color: Palette.bad, action: ("Try Again", { m.retry() }))
-                        .transition(.opacity.combined(with: .move(edge: .top)))
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("The bypass stopped").font(.system(size: 13, weight: .bold)).foregroundStyle(Palette.ink)
+                        Text("Your normal internet settings are back. Click Try again."
+                             + (m.bypassFailures >= 2 ? " If it keeps stopping, quit Splitwire and open it again." : ""))
+                            .font(.system(size: 12)).foregroundStyle(Palette.sub)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("Try again") { m.retry() }.buttonStyle(Pill())
+                        Explainer(open: $bypassExplainOpen, detail: msg)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Palette.raised.opacity(0.6), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Palette.bad.opacity(0.35)))
+                    .transition(.opacity.combined(with: .move(edge: .top)))
                 }
-                if let note = m.note, m.phase == .on {
+                // Not while WARP is on: then the tunnel is WARP's own, Splitwire's normal setup.
+                if let note = m.note, m.phase == .on, !m.warpOn {
                     Banner(symbol: "info", text: note, color: Palette.warn)
                         .transition(.opacity.combined(with: .move(edge: .top)))
                 }
@@ -514,10 +683,13 @@ struct PopoverView: View {
                         HStack {
                             if let t = m.lastCheck {
                                 TimelineView(.periodic(from: .now, by: 15)) { ctx in
-                                    Text("Checked \(ago(t, now: ctx.date))").font(.caption).foregroundStyle(Palette.sub)
+                                    Text("Checked through \(m.lastCheckPath == .warp ? "WARP" : "the bypass") · \(ago(t, now: ctx.date))")
+                                        .font(.caption).foregroundStyle(Palette.sub)
                                 }
                             } else if !m.checkable {
-                                Text("Turn WARP or the bypass on to check these.").font(.caption).foregroundStyle(Palette.sub)
+                                Text(m.warpPartly ? "WARP is only partly on, so test sites aren't checked through it."
+                                                  : "Turn WARP or the bypass on to check these.")
+                                    .font(.caption).foregroundStyle(Palette.sub)
                             }
                         }
                         .padding(.top, 6)
@@ -534,11 +706,12 @@ struct PopoverView: View {
         if !m.checkable { return ("Off", Palette.sub) }
         if m.results.isEmpty { return ("Checking", Palette.sub) }
         let p = m.passCount, n = m.results.count
-        return ("\(p) / \(n) open", p == n ? Palette.good : (p == 0 ? Palette.bad : Palette.warn))
+        return ("\(p) of \(n) open", p == n ? Palette.good : (p == 0 ? Palette.bad : Palette.warn))
     }
 
     private var footer: some View {
         HStack(spacing: 2) {
+            FooterButton(title: "Help", symbol: "questionmark.circle") { m.openHelp() }
             FooterButton(title: "Settings…", symbol: "gearshape", key: ",") { m.openSettings() }
             FooterButton(title: "Log", symbol: "doc.text") { m.showLog() }
             Spacer()
@@ -579,7 +752,7 @@ struct SiteRow: View {
                 .lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 6)
             if let result {
-                Text(result.verdict == .pass ? result.verdict.label : shortDetail(result))
+                Text(result.verdict.label)
                     .font(.system(size: 11, weight: .semibold)).foregroundStyle(result.verdict.color)
                     .lineLimit(1)
             }
@@ -587,16 +760,7 @@ struct SiteRow: View {
         .padding(.horizontal, 6).frame(height: 27)
         .background(hover ? Palette.raised : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         .onHover { hover = $0 }
-        .help(result.map { "\($0.verdict.label): \($0.detail)" } ?? host)
-    }
-
-    private func shortDetail(_ r: SiteResult) -> String {
-        switch r.detail {
-        case "connection reset after the TLS hello": return "reset"
-        case "no answer (timed out)": return "timed out"
-        case "proxy could not connect (IP block or no network)": return "no route"
-        default: return r.detail
-        }
+        .help(result?.tooltip ?? host)
     }
 }
 
@@ -605,19 +769,19 @@ struct SiteRow: View {
 /// The Settings window's panes; shown as toolbar tabs by an NSTabViewController.
 enum SettingsPane: Int, CaseIterable {
     case general, sites, routed
-    var title: String { ["General", "Test Sites", "Routed Domains"][rawValue] }
+    var title: String { ["General", "Test Sites", "Sites for the bypass"][rawValue] }
     var symbol: String { ["gearshape", "checklist", "list.bullet.indent"][rawValue] }
-    var size: NSSize { NSSize(width: 540, height: self == .general ? 360 : 430) }
+    var size: NSSize { NSSize(width: 540, height: self == .general ? 440 : 430) }
 
     @ViewBuilder func view(_ m: AppModel) -> some View {
         Group {
             switch self {
             case .general: GeneralPane()
             case .sites:
-                ListPane(info: "Checked through the bypass every 90 seconds. Use sites that are blocked on this network. One per line.",
+                ListPane(info: "Checked every 90 seconds through the bypass when it is on, otherwise through WARP. Never checked directly on this network. Use sites that are blocked on this network. One per line.",
                          defaults: Defaults.sites, key: \.sites, save: { m.saveSites($0) })
             case .routed:
-                ListPane(info: "Used when routing is set to “Only listed domains”. One per line; subdomains are included (gog.com also covers www.gog.com).",
+                ListPane(info: "Used when “Bypass for” is set to “Only your chosen sites”. One per line. gog.com also covers www.gog.com.",
                          defaults: Defaults.routed, key: \.routed, save: { m.saveRouted($0) })
             }
         }
@@ -635,26 +799,35 @@ struct GeneralPane: View {
         Form {
             Section {
                 Toggle("Open at Login", isOn: Binding(get: { m.loginEnabled }, set: { m.setLogin($0) }))
-                if let msg = m.loginMessage {
-                    Text(msg).font(.caption).foregroundStyle(.orange)
-                } else {
-                    Text("If the bypass was on when you quit, it turns back on at login.")
+                switch m.loginNote {
+                case .waitingApproval?:
+                    HStack {
+                        Text("Waiting for approval in System Settings > General > Login Items.")
+                            .font(.caption).foregroundStyle(.orange)
+                        Spacer()
+                        Button("Open System Settings") { m.openLoginItems() }.controlSize(.small)
+                    }
+                case .failed?:
+                    Text("Couldn't change this. Try again, or turn it on in System Settings > General > Login Items.")
+                        .font(.caption).foregroundStyle(.orange)
+                case nil:
+                    Text("Splitwire opens when you log in. If the bypass was on when you quit, it turns back on. WARP keeps its own on/off state.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
 
             Section {
-                Picker("Route through ByeDPI", selection: Binding(get: { m.onlyRouted }, set: { m.setOnlyRouted($0) })) {
-                    Text("All web traffic").tag(false)
-                    Text("Only listed domains (\(m.routed.count))").tag(true)
+                Picker("Bypass for:", selection: Binding(get: { m.onlyRouted }, set: { m.setOnlyRouted($0) })) {
+                    Text("All websites").tag(false)
+                    Text("Only your chosen sites (\(m.routed.count))").tag(true)
                 }
                 .pickerStyle(.radioGroup)
-                Text(m.onlyRouted ? "Everything else goes direct. Edit the list under Routed Domains."
-                                  : "Unlisted blocked sites work too. Local and private addresses always go direct.")
+                Text(m.onlyRouted ? "Other sites don't use the bypass. Edit the list under Sites for the bypass."
+                                  : "Sites you didn't list work too. Local addresses never use the bypass.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 
-            Section {
+            Section("Advanced") {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("ByeDPI flags").font(.headline)
                     PlainTextEditor(text: $flags)
@@ -673,12 +846,16 @@ struct GeneralPane: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Button("Default") { flags = Defaults.flags }
+                        Button("Reset to defaults") { flags = Defaults.flags }
                             .disabled(flags == Defaults.flags || m.validatingFlags)
-                        Button("Apply") { m.saveFlags(flags) }
+                        Button("Save") { m.saveFlags(flags) }
                             .keyboardShortcut("s")
                             .disabled(!dirty || m.validatingFlags)
                     }
+                }
+                if let ep = m.warpEndpoint {
+                    LabeledContent("Saved WARP address", value: ep)
+                        .help("Saved by Splitwire inside the Cloudflare WARP app. It only affects WARP.")
                 }
             }
         }
@@ -711,9 +888,9 @@ struct ListPane: View {
             HStack {
                 Text("\(count) \(count == 1 ? "entry" : "entries")").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("Restore Defaults") { text = defaults.joined(separator: "\n") }
+                Button("Reset to defaults") { text = defaults.joined(separator: "\n") }
                     .disabled(lines == defaults)
-                Button("Revert") { text = value.joined(separator: "\n") }
+                Button("Undo changes") { text = value.joined(separator: "\n") }
                     .disabled(!dirty)
                 Button("Save") { save(text) }
                     .keyboardShortcut("s")

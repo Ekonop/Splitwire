@@ -59,11 +59,28 @@ pub struct Settings {
     pub only_routed: bool,
     /// Whether the bypass should be on (restored at next launch).
     pub want_on: bool,
+    /// WARP needs its one-time setup on a phone's hotspot: its key only works with MASQUE and
+    /// this network blocked getting a new one. Kept across restarts so the card stays until
+    /// it's done.
+    pub needs_hotspot: bool,
+    /// Times the setup step failed while `needs_hotspot` was set (1 on the first).
+    pub needs_hotspot_failures: u32,
+    /// WARP's Device ID when `needs_hotspot` was set: a new registration clears the flag.
+    pub hotspot_device: Option<String>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { flags: DEFAULT_FLAGS.into(), sites: default_sites(), routed: default_routed(), only_routed: false, want_on: false }
+        Settings {
+            flags: DEFAULT_FLAGS.into(),
+            sites: default_sites(),
+            routed: default_routed(),
+            only_routed: false,
+            want_on: false,
+            needs_hotspot: false,
+            needs_hotspot_failures: 0,
+            hotspot_device: None,
+        }
     }
 }
 
@@ -191,7 +208,15 @@ mod tests {
         let d = temp_dir("settings");
         let p = d.join("settings.json");
         assert_eq!(load_from::<Settings>(&p), Settings::default());
-        let s = Settings { flags: "--split 1".into(), want_on: true, only_routed: true, ..Settings::default() };
+        let s = Settings {
+            flags: "--split 1".into(),
+            want_on: true,
+            only_routed: true,
+            needs_hotspot: true,
+            needs_hotspot_failures: 2,
+            hotspot_device: Some("abc".into()),
+            ..Settings::default()
+        };
         save_to(&p, &s).unwrap();
         assert!(!d.join("settings.json.tmp").exists());
         assert_eq!(load_from::<Settings>(&p), s);
@@ -200,6 +225,7 @@ mod tests {
         let partial: Settings = load_from(&p);
         assert!(partial.want_on);
         assert_eq!(partial.flags, DEFAULT_FLAGS);
+        assert!(!partial.needs_hotspot, "a settings file from before the flag existed");
         // Corrupt file: defaults.
         std::fs::write(&p, "{ not json").unwrap();
         assert_eq!(load_from::<Settings>(&p), Settings::default());

@@ -116,3 +116,26 @@ html.kbd .radio input:focus-visible { outline: 2px solid var(--text); outline-of
 .action-row .status.error { color: var(--red); }
 .action-row .status .msg { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
 html:not(.kbd) .radio input:focus { outline: none; }
+
+/* ---------- Advanced ---------- */
+
+.section-label {
+  margin: 4px 4px -4px;
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+.title.small { font-size: 13px; line-height: 18px; }
+.warp-address { padding-top: 10px; border-top: 1px solid var(--hairline); }
+.warp-address .value {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  -webkit-user-select: text;
+  user-select: text;
+}
+#pane-general { overflow-y: auto; }

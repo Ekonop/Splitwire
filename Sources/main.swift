@@ -124,22 +124,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func showQuickMenu() {
         let menu = NSMenu()
         menu.autoenablesItems = false
-        if model.warpInstalled {
-            let w = NSMenuItem(title: model.warpWanted ? "Turn WARP Off" : "Turn WARP On", action: #selector(quickWarp), keyEquivalent: "")
-            w.target = self
-            w.isEnabled = model.warpLoaded && model.warpBusy == nil
-            menu.addItem(w)
-        }
-        let on = model.phase == .on || model.phase == .starting
-        let t = NSMenuItem(title: on ? "Turn Bypass Off" : "Turn Bypass On", action: #selector(quickToggle), keyEquivalent: "")
+        // While Splitwire works on WARP the item is locked (the Mac has no "Stop connecting" yet).
+        let item = model.warpMenuItem
+        let w = NSMenuItem(title: item.title, action: #selector(quickWarp), keyEquivalent: "")
+        w.target = self
+        w.isEnabled = item.enabled
+        menu.addItem(w)
+        let t = NSMenuItem(title: model.bypassIsOn ? "Turn the bypass off" : "Turn the bypass on", action: #selector(quickToggle), keyEquivalent: "")
         t.target = self
         t.isEnabled = !model.busy
         menu.addItem(t)
-        let c = NSMenuItem(title: "Check Now", action: #selector(quickCheck), keyEquivalent: "")
+        let c = NSMenuItem(title: "Check test sites now", action: #selector(quickCheck), keyEquivalent: "")
         c.target = self
         c.isEnabled = model.checkable && !model.checking
         menu.addItem(c)
         menu.addItem(.separator())
+        let h = NSMenuItem(title: "Help", action: #selector(quickHelp), keyEquivalent: "")
+        h.target = self
+        menu.addItem(h)
         let s = NSMenuItem(title: "Settings…", action: #selector(showSettings), keyEquivalent: "")
         s.target = self
         menu.addItem(s)
@@ -152,7 +154,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     @objc func quickToggle() { model.toggle() }
-    @objc func quickWarp() { model.toggleWarp() }
+    @objc func quickWarp() {
+        if model.warpInstalled { model.toggleWarp(); return }
+        // "Get Cloudflare WARP…": start it, and show the panel so its progress is visible.
+        model.getWarp()
+        showPopover()
+    }
+    @objc func quickHelp() { model.openHelp() }
     @objc func quickCheck() { model.checkNow() }
     @objc func quitApp() { NSApp.terminate(nil) }
 

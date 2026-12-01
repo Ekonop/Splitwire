@@ -23,6 +23,8 @@ import com.wireguard.config.Peer
 import com.wireguard.crypto.Key
 import com.wireguard.crypto.KeyPair
 import io.github.arpanz.splitwire.Defaults
+import io.github.arpanz.splitwire.WarpActivity
+import io.github.arpanz.splitwire.WarpIssue
 import java.io.IOException
 import java.net.Inet6Address
 import java.util.concurrent.atomic.AtomicReference
@@ -68,7 +70,7 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
     /** The reserved-bytes relay of the current tunnel, if any. */
     private val relay = AtomicReference<WarpRelay?>(null)
     /** Why the last [findEndpoint] stopped early (not "no handshake"); null if it didn't. */
-    @Volatile private var searchError: String? = null
+    @Volatile private var searchError: UpError? = null
     /** elapsedRealtime of the last DOWN; the next UP waits for that VPN to be gone. */
     @Volatile private var lastDownAt = 0L
 
@@ -98,7 +100,7 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
 
     override fun setOnTunnelDown(listener: (() -> Unit)?) { onTunnelDown = listener }
 
-    override fun lastSearchError(): String? = searchError
+    override fun lastSearchError(): UpError? = searchError
 
     private fun loadProfile(): WarpProfile? {
         val p = prefs
@@ -131,12 +133,12 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
 
     // ---- Registration ----------------------------------------------------------------------
 
-    override fun register(overMobileData: Boolean): String? = synchronized(opLock) {
+    override fun register(overMobileData: Boolean): RegisterResult = synchronized(opLock) {
         if (overMobileData) registerOverMobileData() else registerOn(null)
     }
 
     /** Registers with every socket (and DNS lookup) on [net], or the default network if null. */
-    private fun registerOn(net: Network?): String? {
+    private fun registerOn(net: Network?): RegisterResult {
         return try {
             val keys = KeyPair()
             val body = JSONObject()
@@ -152,27 +154,14 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
             val (code, text) = post("$API_BASE/reg", body.toString(), net)
             if (code !in 200..299) {
                 Log.w(TAG, "Registration HTTP $code: ${excerpt(text, 500)}")
-                return "Cloudflare refused the registration (HTTP $code): ${excerpt(text, 160)}"
+                return RegisterResult.Failed(WarpIssue.CloudflareRefused(code), "HTTP $code: ${excerpt(text, 160)}")
             }
             val profile = WarpProfile.parseRegistration(text, keys.privateKey.toBase64())
             saveProfile(profile)
             Log.i(TAG, "Registered $profile")
-            null
-        } catch (e: SocketTimeoutException) {
-            Log.w(TAG, "Registration timed out", e)
-            "Cloudflare's registration API didn't answer (blocked?)"
-        } catch (e: UnknownHostException) {
-            Log.w(TAG, "Registration DNS failed", e)
-            "Couldn't reach Cloudflare (no internet?)"
-        } catch (e: IOException) {
-            Log.w(TAG, "Registration failed", e)
-            "Cloudflare's registration API didn't answer (blocked?): ${e.message ?: e.javaClass.simpleName}"
-        } catch (e: IllegalArgumentException) {
-            Log.w(TAG, "Registration answer not understood", e)
-            e.message ?: "Unexpected answer from Cloudflare"
+            RegisterResult.Ok
         } catch (e: Exception) {
-            Log.e(TAG, "Registration failed", e)
-            "Registration failed: ${e.message ?: e.javaClass.simpleName}"
+            registerFailure(e).also { Log.w(TAG, "Registration failed: ${it.issue}: ${it.detail}", e) }
         }
     }
 
@@ -257,10 +246,11 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
 
     /**
      * Registers over the phone's mobile data network, even while Wi-Fi is connected, and
-     * releases that network afterwards. Like [registerOn]: null on success, else an error text.
+     * releases that network afterwards. Like [registerOn].
      */
-    private fun registerOverMobileData(): String? {
-        val cm = app.getSystemService(ConnectivityManager::class.java) ?: return NO_MOBILE_DATA
+    private fun registerOverMobileData(): RegisterResult {
+        val noMobileData = RegisterResult.Failed(WarpIssue.MobileDataOff, "no mobile data network")
+        val cm = app.getSystemService(ConnectivityManager::class.java) ?: return noMobileData
         val request = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
@@ -279,17 +269,17 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
             }
             if (network == null) {
                 Log.i(TAG, "Mobile data not available")
-                NO_MOBILE_DATA
+                noMobileData
             } else {
                 Log.i(TAG, "Registering over mobile data")
                 registerOn(network)
             }
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
-            NO_MOBILE_DATA
+            noMobileData
         } catch (e: Exception) {
             Log.w(TAG, "Couldn't use mobile data", e)
-            NO_MOBILE_DATA
+            noMobileData
         } finally {
             runCatching { cm.unregisterNetworkCallback(callback) }
         }
@@ -297,7 +287,7 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
 
     // ---- Tunnel ------------------------------------------------------------------------------
 
-    override fun up(endpoint: String?, excludedApps: Set<String>, timeoutSec: Int): String? = synchronized(opLock) {
+    override fun up(endpoint: String?, excludedApps: Set<String>, timeoutSec: Int): UpError? = synchronized(opLock) {
         stopRequested = false
         reporting = false
         val ep = endpoint ?: savedEndpoint() ?: Defaults.WARP_ENDPOINTS.first()
@@ -306,7 +296,7 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
         } catch (e: Exception) {
             Log.e(TAG, "up($ep) failed", e)
             setDown()
-            "WARP failed: ${e.message ?: e.javaClass.simpleName}"
+            UpError(UpError.Kind.INTERNAL, "WARP failed: ${e.message ?: e.javaClass.simpleName}")
         }
         if (error == null) {
             saveEndpoint(ep)
@@ -370,12 +360,12 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
         return if (recent != null && path.error == null) path.copy(error = recent.second) else path
     }
 
-    override fun findEndpoint(excludedApps: Set<String>, maxTries: Int, progress: (String) -> Unit): String? =
+    override fun findEndpoint(excludedApps: Set<String>, maxTries: Int, progress: (WarpActivity) -> Unit): String? =
         synchronized(opLock) {
             stopRequested = false
             reporting = false
             searchError = null
-            fun say(text: String) = runCatching { progress(text) }.onFailure { Log.w(TAG, "progress callback failed", it) }
+            fun say(step: WarpActivity) = runCatching { progress(step) }.onFailure { Log.w(TAG, "progress callback failed", it) }
             /** Connected (true), no handshake there (false), or an error that would fail every endpoint (null). */
             fun attempt(ep: String): Boolean? {
                 val error = connectRetrying(ep, excludedApps, SEARCH_TRY_SEC)
@@ -389,7 +379,7 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
                 Log.i(TAG, "WARP endpoint $ep: $error")
                 // Only a missing handshake says something about this endpoint; anything else
                 // (consent gone, app backgrounded, WireGuard failing) would fail them all.
-                if (!error.startsWith(NO_HANDSHAKE) && error != CANCELLED) {
+                if (error.kind != UpError.Kind.NO_REPLY && error.kind != UpError.Kind.STOPPED) {
                     searchError = error
                     return null
                 }
@@ -401,16 +391,16 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
                     return null
                 }
                 // First a quick ping of many endpoints at once; then a tunnel through the fastest few.
-                say("Testing ${Defaults.PROBE_ENDPOINTS.size} endpoints…")
+                say(WarpActivity.Testing(Defaults.PROBE_ENDPOINTS.size))
                 val answered = probeLocked(Defaults.PROBE_ENDPOINTS).orEmpty()
                     .filter { it.rttMs != null }.sortedBy { it.rttMs }.map { it.endpoint }.take(MAX_PROBED_TRIES)
                 // Then the slow way, one by one, for whatever the ping didn't settle.
                 val rest = Defaults.WARP_ENDPOINTS.take(maxTries).filter { it !in answered }
-                val steps = answered.map { it to "Connecting through $it" } + rest.map { it to "Trying $it" }
-                for ((i, step) in steps.withIndex()) {
+                val steps = answered + rest
+                for ((i, ep) in steps.withIndex()) {
                     if (stopRequested) break
-                    val (ep, what) = step
-                    say("$what (${i + 1} of ${steps.size})…")
+                    Log.i(TAG, "search: ${if (ep in answered) "connecting through" else "trying"} $ep (${i + 1} of ${steps.size})")
+                    say(WarpActivity.Trying(i + 1, steps.size, SEARCH_TRY_SEC))
                     when (attempt(ep)) {
                         true -> return ep
                         null -> break
@@ -425,19 +415,19 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
         }
 
     /** [connect], once more if the tunnel closed under us: a race with the previous VPN, not a verdict on [endpoint]. */
-    private fun connectRetrying(endpoint: String, excludedApps: Set<String>, timeoutSec: Int): String? {
+    private fun connectRetrying(endpoint: String, excludedApps: Set<String>, timeoutSec: Int): UpError? {
         val error = connect(endpoint, excludedApps, timeoutSec)
-        return if (error == TUNNEL_CLOSED && !stopRequested) connect(endpoint, excludedApps, timeoutSec) else error
+        return if (error?.kind == UpError.Kind.TUNNEL_CLOSED && !stopRequested) connect(endpoint, excludedApps, timeoutSec) else error
     }
 
     /**
      * Brings the tunnel up on [endpoint] and waits up to [timeoutSec] for a handshake.
      * Null on success; otherwise an error, with the tunnel down. Call with [opLock] held.
      */
-    private fun connect(endpoint: String, excludedApps: Set<String>, timeoutSec: Int): String? {
-        val profile = loadProfile() ?: return "WARP isn't registered yet."
-        val b = backend() ?: return backendError ?: "WireGuard isn't available."
-        if (VpnService.prepare(app) != null) return "Android hasn't given Splitwire VPN permission."
+    private fun connect(endpoint: String, excludedApps: Set<String>, timeoutSec: Int): UpError? {
+        val profile = loadProfile() ?: return UpError(UpError.Kind.NOT_SET_UP, "WARP isn't registered yet.")
+        val b = backend() ?: return UpError(UpError.Kind.INTERNAL, backendError ?: "WireGuard isn't available.")
+        if (VpnService.prepare(app) != null) return UpError(UpError.Kind.NO_PERMISSION, "Android hasn't given Splitwire VPN permission.")
         // A running tunnel goes down first, and its VpnService must be gone before the next UP:
         // GoBackend's VpnService.onDestroy would otherwise tear the new tunnel down.
         setDown()
@@ -456,7 +446,7 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
                 val wgPort = WarpRelay.freeUdpPort()
                 if (!r.start(wgPort)) {
                     closeRelay()
-                    return "Android wouldn't let Splitwire's WARP relay bypass the VPN."
+                    return UpError(UpError.Kind.OTHER_VPN, "Android wouldn't let Splitwire's WARP relay bypass the VPN.")
                 }
                 wgEndpoint = "127.0.0.1:${r.port}"
                 listenPort = wgPort
@@ -467,26 +457,26 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
         } catch (e: Exception) {
             closeRelay()
             Log.e(TAG, "Bad config for $endpoint", e)
-            return "Bad WARP settings for $endpoint: ${e.message ?: e.javaClass.simpleName}"
+            return UpError(UpError.Kind.INTERNAL, "Bad WARP settings for $endpoint: ${e.message ?: e.javaClass.simpleName}")
         }
 
         Log.i(TAG, "Connecting to $endpoint")
         synchronized(stateLock) {
-            if (stopRequested) { closeRelay(); return CANCELLED }
+            if (stopRequested) { closeRelay(); return UpError(UpError.Kind.STOPPED, CANCELLED) }
             try {
                 b.setState(tunnel, Tunnel.State.UP, config)
             } catch (e: Exception) {
                 Log.w(TAG, "setState(UP) failed", e)
                 closeRelay()
-                return describe(e)
+                return startFailure(e)
             }
         }
         peerKey = config.peers.first().publicKey
 
         val deadline = SystemClock.elapsedRealtime() + timeoutSec * 1000L
         while (true) {
-            if (stopRequested) { setDown(); return CANCELLED }
-            if (!isUp()) { closeRelay(); return TUNNEL_CLOSED }
+            if (stopRequested) { setDown(); return UpError(UpError.Kind.STOPPED, CANCELLED) }
+            if (!isUp()) { closeRelay(); return UpError(UpError.Kind.TUNNEL_CLOSED, TUNNEL_CLOSED) }
             val stats = try { b.getStatistics(tunnel).peer(config.peers.first().publicKey) } catch (e: Exception) { null }
             if (stats != null && (stats.latestHandshakeEpochMillis() > 0 || stats.rxBytes() > 0)) {
                 Log.i(TAG, "Handshake with $endpoint (rx ${stats.rxBytes()} B)")
@@ -496,7 +486,7 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
             Thread.sleep(POLL_MS)
         }
         setDown()
-        return "No WireGuard handshake with $endpoint in $timeoutSec s (blocked by address?)"
+        return UpError(UpError.Kind.NO_REPLY, "$NO_HANDSHAKE with $endpoint in $timeoutSec s (blocked by address?)")
     }
 
     private fun buildConfig(profile: WarpProfile, endpoint: String, listenPort: Int?, excludedApps: Collection<String>): Config {
@@ -595,20 +585,6 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
         }
     }
 
-    private fun describe(e: Exception): String = when (e) {
-        is BackendException -> when (e.reason) {
-            BackendException.Reason.VPN_NOT_AUTHORIZED -> "Android hasn't given Splitwire VPN permission."
-            BackendException.Reason.UNABLE_TO_START_VPN -> "Android didn't start WARP's VPN service."
-            BackendException.Reason.TUN_CREATION_ERROR ->
-                "Android refused to create the VPN (another app set as always-on VPN?)."
-            BackendException.Reason.GO_ACTIVATION_ERROR_CODE ->
-                "WireGuard failed to start (code ${e.format.firstOrNull()})."
-            BackendException.Reason.DNS_RESOLUTION_FAILURE -> "Couldn't resolve ${e.format.firstOrNull()}."
-            else -> "WireGuard error: ${e.reason}"
-        }
-        else -> "WARP failed to start: ${e.message ?: e.javaClass.simpleName}"
-    }
-
     private fun excerpt(text: String, max: Int) =
         text.replace(Regex("\\s+"), " ").trim().let { if (it.length > max) it.take(max) + "…" else it }.ifEmpty { "(empty)" }
 
@@ -642,11 +618,9 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
             "172.66.0.1", "162.159.140.1",
         )
 
-        const val NO_MOBILE_DATA = "Mobile data isn't available. Turn it on, or connect to a phone hotspot or another Wi-Fi for a moment, then try again."
-
         private const val POLL_MS = 500L
         /** Per-candidate wait in [findEndpoint]: an open endpoint answers in < 1 s; 8 s covers a retried initiation (every 5 s). */
-        private const val SEARCH_TRY_SEC = 8
+        private const val SEARCH_TRY_SEC = Defaults.SEARCH_TRY_SEC
         /** Endpoints that answered the ping, tried by tunnel before falling back to the slow search. */
         private const val MAX_PROBED_TRIES = 4
         private const val SETTLE_WINDOW_MS = 5_000L
@@ -672,4 +646,45 @@ class WarpEngineImpl private constructor(context: Context) : WarpEngine {
         fun get(context: Context): WarpEngineImpl =
             instance ?: synchronized(this) { instance ?: WarpEngineImpl(context).also { instance = it } }
     }
+}
+
+/**
+ * A failed setup, by exception type: timeouts and resets mean this network blocks Cloudflare's
+ * setup; a failed DNS lookup means no internet. Anything else is an internal error, including
+ * an answer that isn't Cloudflare's JSON (IllegalArgumentException): it only comes after TLS to
+ * Cloudflare's API checked out, so a Wi-Fi sign-in or block page can't cause it (that fails TLS,
+ * an IOException). [RegisterResult.Failed.detail] is the raw text (log and technical details).
+ */
+internal fun registerFailure(e: Exception): RegisterResult.Failed {
+    val raw = e.message ?: e.javaClass.simpleName
+    return when (e) {
+        is SocketTimeoutException -> RegisterResult.Failed(WarpIssue.SetupBlocked, "timed out: $raw")
+        is UnknownHostException -> RegisterResult.Failed(WarpIssue.NoInternet, "DNS lookup failed: $raw")
+        is IOException -> RegisterResult.Failed(WarpIssue.SetupBlocked, "${e.javaClass.simpleName}: $raw")
+        else -> RegisterResult.Failed(WarpIssue.Internal("${e.javaClass.simpleName}: $raw"), "${e.javaClass.simpleName}: $raw")
+    }
+}
+
+/**
+ * Why bringing WireGuard's tunnel up threw, as an [UpError]. Android refuses to start the VPN
+ * service while the app isn't on screen (BackgroundServiceStartNotAllowedException, an
+ * IllegalStateException, or GoBackend's UNABLE_TO_START_VPN): that is [UpError.Kind.BACKGROUND],
+ * not an internal error, since it works again with Splitwire open.
+ */
+internal fun startFailure(e: Exception): UpError = when (e) {
+    is BackendException -> when (e.reason) {
+        BackendException.Reason.VPN_NOT_AUTHORIZED ->
+            UpError(UpError.Kind.NO_PERMISSION, "Android hasn't given Splitwire VPN permission.")
+        BackendException.Reason.UNABLE_TO_START_VPN -> UpError(UpError.Kind.BACKGROUND, "Android didn't start WARP's VPN service.")
+        BackendException.Reason.TUN_CREATION_ERROR ->
+            UpError(UpError.Kind.OTHER_VPN, "Android refused to create the VPN (another app set as always-on VPN?).")
+        BackendException.Reason.GO_ACTIVATION_ERROR_CODE ->
+            UpError(UpError.Kind.INTERNAL, "WireGuard failed to start (code ${e.format.firstOrNull()}).")
+        BackendException.Reason.DNS_RESOLUTION_FAILURE ->
+            UpError(UpError.Kind.INTERNAL, "Couldn't resolve ${e.format.firstOrNull()}.")
+        else -> UpError(UpError.Kind.INTERNAL, "WireGuard error: ${e.reason}")
+    }
+    is IllegalStateException ->
+        UpError(UpError.Kind.BACKGROUND, "Android didn't start WARP's VPN service: ${e.message ?: e.javaClass.simpleName}")
+    else -> UpError(UpError.Kind.INTERNAL, "WARP failed to start: ${e.message ?: e.javaClass.simpleName}")
 }

@@ -9,6 +9,8 @@ import io.github.arpanz.splitwire.vpn.ToggleTile
 import io.github.arpanz.splitwire.update.Updates
 import io.github.arpanz.splitwire.warp.NetPathInfo
 import io.github.arpanz.splitwire.warp.PathKind
+import io.github.arpanz.splitwire.warp.RegisterResult
+import io.github.arpanz.splitwire.warp.UpError
 import io.github.arpanz.splitwire.warp.WarpEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +30,27 @@ import java.util.concurrent.atomic.AtomicInteger
 private const val TAG = "Splitwire"
 private const val UPDATE_EVERY_MS = 24 * 60 * 60 * 1000L
 private const val UPDATE_RETRY_MS = 60 * 60 * 1000L
+
+/**
+ * The one place a failed start becomes what the user sees. Null: not a failure to show
+ * (stopped on purpose, or VPN consent missing, which is [Phase.NeedsPermission]).
+ */
+internal fun issueOf(error: UpError): WarpIssue? = when (error.kind) {
+    UpError.Kind.NO_REPLY -> WarpIssue.AddressBlocked
+    UpError.Kind.OTHER_VPN, UpError.Kind.TUNNEL_CLOSED -> WarpIssue.OtherVpn
+    UpError.Kind.NOT_SET_UP -> WarpIssue.NotSetUp
+    UpError.Kind.BACKGROUND -> WarpIssue.KeepOpen
+    UpError.Kind.INTERNAL -> WarpIssue.Internal(error.detail)
+    UpError.Kind.STOPPED, UpError.Kind.NO_PERMISSION -> null
+}
+
+/**
+ * A failed setup's card. Over mobile data, "this network blocks setup" or "no internet" would
+ * send the user back to the mobile data they just used: say mobile data failed too instead.
+ */
+internal fun setupIssue(issue: WarpIssue, overMobileData: Boolean): WarpIssue =
+    if (overMobileData && (issue == WarpIssue.SetupBlocked || issue == WarpIssue.NoInternet)) WarpIssue.MobileSetupFailed
+    else issue
 
 /** Settings, in SharedPreferences "splitwire". */
 internal class Prefs(context: Context) {
@@ -90,6 +113,7 @@ internal class Controller(private val context: Context) : SplitwireApi {
 
     // Touched only inside jobs (under [work]).
     @Volatile private var warpEngine: WarpEngine? = null
+    /** Why [warp] couldn't create the engine (technical details). */
     private var warpLoadError: String? = null
     /** WARP was brought up by us, with these excluded apps. */
     private var warpExcluded: Set<String>? = null
@@ -117,9 +141,12 @@ internal class Controller(private val context: Context) : SplitwireApi {
     override fun setOn(on: Boolean) {
         prefs.wantOn = on
         if (!on) pendingEndpoint = null // a pick waiting for VPN consent is abandoned
-        if (on && _state.value.phase != Phase.On) _state.update { it.copy(phase = Phase.Starting) }
-        else if (!on && _state.value.phase == Phase.On) _state.update { it.copy(phase = Phase.Stopping) }
-        // An endpoint search can take minutes and holds the queue: cut it short.
+        // Off: earlier test or pick problems no longer apply. A setup problem stays until setup works.
+        if (!on) setWarp { if (it.registered) it.copy(issue = null, issueDetail = null) else it }
+        val phase = _state.value.phase
+        if (on && phase != Phase.On) _state.update { it.copy(phase = Phase.Starting) }
+        else if (!on && (phase == Phase.On || phase == Phase.Starting)) _state.update { it.copy(phase = Phase.Stopping) }
+        // A start or an endpoint search (minutes) holds the queue: cut it short ("Stop").
         if (!on && searching) scope.launch { warpEngine?.down() }
         enqueue(busy = true) { reconcile() }
     }
@@ -157,27 +184,43 @@ internal class Controller(private val context: Context) : SplitwireApi {
 
     override fun registerWarp(overMobileData: Boolean) {
         if (!prefs.warpTermsAccepted) {
-            setWarp { it.copy(message = "Accept Cloudflare's terms first.") }
+            Log.w(TAG, "register: Cloudflare's terms not accepted")
+            setWarp { it.copy(issue = WarpIssue.NotSetUp, issueDetail = "terms not accepted") }
             return
         }
-        setWarp { it.copy(busy = if (overMobileData) "Setting up over mobile data…" else "Registering…", message = null) }
+        setWarp { it.copy(activity = WarpActivity.SettingUp(overMobileData), issue = null, issueDetail = null) }
         enqueue {
-            val w = warp() ?: return@enqueue setWarp { it.copy(busy = null, message = warpLoadError) }
-            val error = w.register(overMobileData)
-            Log.i(TAG, if (error == null) "WARP registered" else "WARP registration failed: $error")
-            setWarp { it.copy(busy = null, message = error) }
+            val w = warp() ?: return@enqueue setWarp { it.copy(activity = null, issue = loadIssue(), issueDetail = warpLoadError) }
+            val result = w.register(overMobileData)
+            if (result is RegisterResult.Failed) {
+                val issue = setupIssue(result.issue, overMobileData)
+                Log.i(TAG, "WARP registration failed: $issue: ${result.detail}")
+                setWarp { it.copy(activity = null, issue = issue, issueDetail = result.detail) }
+            } else {
+                Log.i(TAG, "WARP registered")
+                setWarp { it.copy(activity = null, issue = null, issueDetail = null) }
+            }
             refreshWarp()
         }
     }
 
     override fun findWarpEndpoint() {
-        setWarp { it.copy(busy = "Finding an endpoint…", message = null) }
+        // Wanted on from the tap, so a "Stop" before the job starts isn't undone by it.
+        prefs.wantOn = true
+        setWarp { it.copy(activity = WarpActivity.Looking, issue = null, issueDetail = null) }
+        _state.update { it.copy(phase = Phase.Starting) }
         enqueue(busy = true) {
-            val w = warp() ?: return@enqueue setWarp { it.copy(busy = null, message = warpLoadError) }
-            if (!w.isRegistered()) return@enqueue setWarp { it.copy(busy = null, message = "Register WARP first.") }
-            prefs.wantOn = true
+            if (!prefs.wantOn) return@enqueue setWarp { it.copy(activity = null) } // stopped before it began
+            val w = warp() ?: run {
+                setWarp { it.copy(activity = null) }
+                return@enqueue publish(Phase.Failed(loadIssue(), warpLoadError))
+            }
+            if (!w.isRegistered()) {
+                setWarp { it.copy(activity = null) }
+                return@enqueue publish(Phase.Failed(WarpIssue.NotSetUp))
+            }
             if (VpnService.prepare(context) != null) {
-                setWarp { it.copy(busy = null) }
+                setWarp { it.copy(activity = null) }
                 return@enqueue publish(Phase.NeedsPermission)
             }
             if (warpExcluded != null) { w.down(); warpExcluded = null }
@@ -185,28 +228,35 @@ internal class Controller(private val context: Context) : SplitwireApi {
             val excluded = prefs.excludedApps
             searching = true
             val ep = try {
-                w.findEndpoint(excluded, 16) { text -> setWarp { it.copy(busy = text) } }
+                w.findEndpoint(excluded, 16) { step -> setWarp { it.copy(activity = step) } }
             } finally {
                 searching = false
             }
             refreshWarp()
             if (!prefs.wantOn) { // turned off during the search; the queued reconcile finishes it
                 if (ep != null) warpExcluded = excluded
-                return@enqueue setWarp { it.copy(busy = null) }
+                return@enqueue setWarp { it.copy(activity = null) }
             }
             Log.i(TAG, if (ep != null) "WARP endpoint found: $ep" else "no WARP endpoint got through")
-            val failed = w.lastSearchError() ?: "No endpoint got through. The network seems to block WARP by address."
-            setWarp { it.copy(busy = null, message = if (ep == null) failed else null) }
+            // Shown once: in the hero card (Phase.Failed), not also in the WARP card.
+            setWarp { it.copy(activity = null) }
             if (ep != null) { warpExcluded = excluded; publishOn() }
-            else publish(Phase.Failed(failed))
+            else {
+                // An error that stopped the search early (consent gone, another VPN) says more than "all blocked".
+                val early = w.lastSearchError()
+                when {
+                    early == null -> publish(Phase.Failed(WarpIssue.AllBlocked))
+                    else -> failStart(early)
+                }
+            }
         }
     }
 
     override fun testWarpEndpoints() {
-        setWarp { it.copy(busy = "Testing ${Defaults.PROBE_ENDPOINTS.size} endpoints…", message = null) }
+        setWarp { it.copy(activity = WarpActivity.Testing(Defaults.PROBE_ENDPOINTS.size), issue = null, issueDetail = null) }
         enqueue(busy = true) {
-            val w = warp() ?: return@enqueue setWarp { it.copy(busy = null, message = warpLoadError) }
-            if (!w.isRegistered()) return@enqueue setWarp { it.copy(busy = null, message = "Register WARP first.") }
+            val w = warp() ?: return@enqueue setWarp { it.copy(activity = null, issue = loadIssue(), issueDetail = warpLoadError) }
+            if (!w.isRegistered()) return@enqueue setWarp { it.copy(activity = null, issue = WarpIssue.NotSetUp, issueDetail = null) }
             val wasOn = warpExcluded != null
             if (wasOn) publish(Phase.Starting) // WARP pauses: the ping can't share its key with a live tunnel
             val saved = w.savedEndpoint()
@@ -214,16 +264,18 @@ internal class Controller(private val context: Context) : SplitwireApi {
             searching = true
             val results = try { w.probeEndpoints(candidates) } finally { searching = false }
             warpExcluded = null // the probe took the tunnel down
+            val testFailed = results == null && prefs.wantOn
             if (results == null) {
-                setWarp { it.copy(busy = null, message = if (prefs.wantOn) "Couldn't test the endpoints." else null) }
+                setWarp { it.copy(activity = null, issue = if (prefs.wantOn) WarpIssue.TestFailed else null, issueDetail = null) }
             } else {
                 val pairs = results.map { it.endpoint to it.rttMs }
                 val answered = results.count { it.rttMs != null }
                 Log.i(TAG, "endpoint test: $answered of ${results.size} answered")
                 setWarp {
                     it.copy(
-                        busy = null,
-                        message = if (answered == 0) "No endpoint answered. This network may block WARP by address and port." else null,
+                        activity = null,
+                        issue = if (answered == 0) WarpIssue.NoneAnswered else null,
+                        issueDetail = null,
                         test = EndpointTest(EndpointTest.rows(pairs, saved), answered, results.size, System.currentTimeMillis()),
                     )
                 }
@@ -234,23 +286,25 @@ internal class Controller(private val context: Context) : SplitwireApi {
             val fastest = results?.filter { it.rttMs != null }?.minByOrNull { it.rttMs!! }?.endpoint
             val savedAnswered = results?.any { it.endpoint == saved && it.rttMs != null } == true
             connectTo(w, if (savedAnswered || fastest == null) saved else fastest, previous = saved)
+            // WARP back on clears earlier problems; a test that couldn't run still says so.
+            if (testFailed && _state.value.phase == Phase.On) setWarp { it.copy(issue = WarpIssue.TestFailed, issueDetail = null) }
         }
     }
 
     override fun useWarpEndpoint(endpoint: String) {
         prefs.wantOn = true
-        setWarp { it.copy(message = null) }
+        setWarp { it.copy(issue = null, issueDetail = null) }
         if (_state.value.phase != Phase.On) _state.update { it.copy(phase = Phase.Starting) }
         enqueue(busy = true) {
-            val w = warp() ?: return@enqueue publish(Phase.Failed(warpLoadError ?: "WARP is not available."))
-            if (!w.isRegistered()) return@enqueue publish(Phase.Failed("Register WARP first."))
+            val w = warp() ?: return@enqueue publish(Phase.Failed(loadIssue(), warpLoadError))
+            if (!w.isRegistered()) return@enqueue publish(Phase.Failed(WarpIssue.NotSetUp))
             if (VpnService.prepare(context) != null) {
                 pendingEndpoint = endpoint
                 return@enqueue publish(Phase.NeedsPermission)
             }
             val previous = w.savedEndpoint()
             if (warpExcluded != null) { w.down(); warpExcluded = null }
-            connectTo(w, endpoint, previous)
+            connectTo(w, endpoint, previous, picked = true)
         }
     }
 
@@ -306,22 +360,39 @@ internal class Controller(private val context: Context) : SplitwireApi {
      * Brings WARP up through [endpoint] (null: the saved one). If that fails and [previous]
      * differs, goes back to [previous] and says what happened in the WARP card.
      */
-    private fun connectTo(w: WarpEngine, endpoint: String?, previous: String?) {
-        val error = tryUp(w, endpoint) ?: return
-        Log.w(TAG, "WARP via $endpoint failed: $error")
-        if (!prefs.wantOn) return publish(Phase.Off)
-        if (previous != null && endpoint != null && previous != endpoint) {
+    private fun connectTo(w: WarpEngine, endpoint: String?, previous: String?, picked: Boolean = false) {
+        // Another address than the one that worked: if it fails, go back to that one.
+        val other = previous != null && endpoint != null && previous != endpoint
+        // Only the user's own pick says so ("Trying the address you picked"), even with no saved
+        // address to go back to; the test's reconnect doesn't.
+        if (picked) setWarp { it.copy(activity = WarpActivity.TryingPicked) }
+        val error = try { tryUp(w, endpoint) } finally { if (picked) setWarp { it.copy(activity = null) } } ?: return
+        Log.w(TAG, "WARP via $endpoint failed: ${error.detail}")
+        if (!prefs.wantOn || error.kind == UpError.Kind.STOPPED) return publish(Phase.Off)
+        // As before: any failure of another address goes back to the one that worked.
+        if (other && error.kind != UpError.Kind.NO_PERMISSION) {
             val again = tryUp(w, previous)
-                ?: return setWarp { it.copy(message = "Couldn't connect through $endpoint, so WARP went back to $previous. $error") }
+                ?: return if (picked) setWarp { it.copy(issue = WarpIssue.PickBlocked(wentBack = true), issueDetail = error.detail) } else Unit
+            Log.w(TAG, "WARP back via $previous failed too: ${again.detail}")
+            if (!picked || again.kind != UpError.Kind.NO_REPLY) return failStart(again)
             if (!prefs.wantOn) return publish(Phase.Off)
-            setWarp { it.copy(message = "Couldn't connect through $endpoint ($error), nor back through $previous.") }
-            return publish(Phase.Failed(again))
+            return publish(Phase.Failed(WarpIssue.PickBlocked(wentBack = false), "${error.detail}\n${again.detail}"))
         }
-        publish(Phase.Failed(error))
+        failStart(error)
     }
 
+    /** A start that didn't work: Off if stopped, the consent prompt if consent is gone, else the issue. */
+    private fun failStart(error: UpError) {
+        if (!prefs.wantOn) return publish(Phase.Off)
+        if (error.kind == UpError.Kind.NO_PERMISSION) return publish(Phase.NeedsPermission)
+        publish(issueOf(error)?.let { Phase.Failed(it, error.detail) } ?: Phase.Off)
+    }
+
+    /** The engine couldn't be created: an internal error with [warpLoadError] as its detail. */
+    private fun loadIssue() = WarpIssue.Internal(warpLoadError ?: "WARP is not available.")
+
     /** One start through [endpoint]: On and null, or the error (phase left at Starting). */
-    private fun tryUp(w: WarpEngine, endpoint: String?): String? {
+    private fun tryUp(w: WarpEngine, endpoint: String?): UpError? {
         publish(Phase.Starting)
         val excluded = prefs.excludedApps
         searching = true
@@ -374,20 +445,22 @@ internal class Controller(private val context: Context) : SplitwireApi {
 
     private fun startWarp(w: WarpEngine?) {
         publish(Phase.Starting)
-        if (w == null) return publish(Phase.Failed(warpLoadError ?: "WARP is not available."))
-        if (!w.isRegistered()) return publish(Phase.Failed("WARP is not registered yet: register it in the WARP card first."))
+        if (w == null) return publish(Phase.Failed(loadIssue(), warpLoadError))
+        if (!w.isRegistered()) return publish(Phase.Failed(WarpIssue.NotSetUp))
         // An endpoint picked from the list just before Android asked for VPN consent: like a
         // pick with consent, it falls back to the saved endpoint if it doesn't connect.
         pendingEndpoint?.let { picked ->
             pendingEndpoint = null
-            return connectTo(w, picked, previous = w.savedEndpoint())
+            return connectTo(w, picked, previous = w.savedEndpoint(), picked = true)
         }
         val excluded = prefs.excludedApps
-        val error = w.up(w.savedEndpoint(), excluded)
+        // Marked as searching so "Stop" (setOn(false)) cuts the 12 s wait short.
+        searching = true
+        val error = try { w.up(w.savedEndpoint(), excluded) } finally { searching = false }
         refreshWarp()
         if (error != null) {
-            Log.e(TAG, "WARP failed: $error")
-            return publish(Phase.Failed(error))
+            Log.e(TAG, "WARP failed: ${error.detail}")
+            return failStart(error)
         }
         Log.i(TAG, "WARP up on ${w.savedEndpoint()}")
         warpExcluded = excluded
@@ -404,7 +477,7 @@ internal class Controller(private val context: Context) : SplitwireApi {
             }
         } catch (e: Throwable) {
             Log.e(TAG, "WARP unavailable", e)
-            warpLoadError = "WARP is not available: ${e.message}"
+            warpLoadError = "WARP is not available: ${e.message ?: e.javaClass.simpleName}"
             null
         }
     }
@@ -415,6 +488,8 @@ internal class Controller(private val context: Context) : SplitwireApi {
         Log.i(TAG, "WARP went down (VPN revoked or taken over)")
         warpExcluded = null
         prefs.wantOn = false
+        // As in setOn(false): earlier test or pick problems no longer apply; a setup problem stays.
+        setWarp { if (it.registered) it.copy(issue = null, issueDetail = null) else it }
         publish(Phase.Off)
     }
 
@@ -430,11 +505,14 @@ internal class Controller(private val context: Context) : SplitwireApi {
 
     private fun setWarp(f: (WarpState) -> WarpState) = _state.update { it.copy(warp = f(it.warp)) }
 
-    /** On. A fresh start begins a new check session. */
+    /**
+     * On. A fresh start begins a new check session, and earlier test or pick problems no longer
+     * apply (a pick that went back sets its own after this).
+     */
     private fun publishOn() {
         if (_state.value.phase != Phase.On) {
             session.incrementAndGet()
-            _state.update { it.copy(results = emptyList()) }
+            _state.update { it.copy(results = emptyList(), warp = it.warp.copy(issue = null, issueDetail = null)) }
         }
         publish(Phase.On)
     }

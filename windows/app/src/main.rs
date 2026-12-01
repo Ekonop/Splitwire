@@ -19,7 +19,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
-use splitwire_core::controller::{CheckPath, Command, Controller, Phase, State, WarpJob};
+use splitwire_core::controller::{CheckPath, Command, Controller, Phase, Problem, State, Step, WarpJob};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -140,6 +140,7 @@ struct Shell {
 
 struct TrayParts {
     icon: TrayIcon,
+    /// Turn WARP on / Turn WARP off / Stop connecting / Get Cloudflare WARP…
     warp: MenuItem<tauri::Wry>,
     toggle: MenuItem<tauri::Wry>,
     check: MenuItem<tauri::Wry>,
@@ -199,7 +200,7 @@ fn apply_state(app: &AppHandle, s: &State) {
     let _ = t.icon.set_tooltip(Some(&tip));
     let _ = t.warp.set_text(warp_text);
     let _ = t.warp.set_enabled(warp_enabled);
-    let _ = t.toggle.set_text(if on { "Turn Bypass Off" } else { "Turn Bypass On" });
+    let _ = t.toggle.set_text(if on { "Turn the bypass off" } else { "Turn the bypass on" });
     let _ = t.toggle.set_enabled(!s.busy);
     let _ = t.check.set_enabled(check_enabled);
 }
@@ -209,12 +210,16 @@ fn pass_count(s: &State) -> usize {
 }
 
 fn warp_connected(s: &State) -> bool {
-    s.warp.busy.is_none() && s.warp.status.as_deref() == Some("Connected")
+    s.warp.activity.is_none() && s.warp.status.as_deref() == Some("Connected")
+}
+
+fn warp_step(s: &State) -> Option<Step> {
+    s.warp.activity.map(|a| a.step)
 }
 
 /// Connected, trying to connect, or one of our connects/searches running: the switch is on.
 fn warp_on(s: &State) -> bool {
-    if s.warp.stopping {
+    if warp_step(s) == Some(Step::Stopping) {
         return false;
     }
     match s.warp.job {
@@ -224,17 +229,34 @@ fn warp_on(s: &State) -> bool {
     }
 }
 
-/// The tray menu's WARP item: text, enabled.
+/// The tray menu's WARP item: text, enabled. While Splitwire connects, the item is the only
+/// way besides the panel's Stop link to give up ("Stop connecting"); while WARP's setup is
+/// being changed nothing can be stopped, so it says what is happening instead.
 fn warp_menu(s: &State) -> (&'static str, bool) {
     let w = &s.warp;
     if !w.installed {
-        ("Get Cloudflare WARP…", true)
-    } else if w.job == Some(WarpJob::Disconnect) || w.stopping {
-        ("Disconnecting WARP…", false)
+        return ("Get Cloudflare WARP…", true);
+    }
+    match warp_step(s) {
+        Some(Step::Stopping) => ("Stopping…", false),
+        Some(Step::TurningOff) => ("Turning off…", false),
+        Some(step) if step.stoppable() => ("Stop connecting", true),
+        Some(_) => ("Finishing WARP's setup…", false),
+        None if warp_on(s) => ("Turn WARP off", true),
+        None => ("Turn WARP on", w.loaded && w.status.is_some()),
+    }
+}
+
+/// What the tray's WARP item does now.
+fn warp_menu_command(s: &State) -> Option<Command> {
+    if !s.warp.installed {
+        Some(Command::GetWarp)
+    } else if let Some(step) = warp_step(s) {
+        step.stoppable().then_some(Command::WarpStop)
     } else if warp_on(s) {
-        ("Disconnect WARP", true)
+        Some(Command::WarpDisconnect)
     } else {
-        ("Connect WARP", w.loaded)
+        Some(Command::WarpConnect)
     }
 }
 
@@ -257,25 +279,40 @@ fn tray_look(s: &State) -> (&'static str, String) {
         Phase::Off => "bypass is off",
         Phase::Starting => "bypass is turning on…",
         Phase::Stopping => "bypass is turning off…",
-        Phase::Failed(_) => "bypass stopped after an error",
+        Phase::Failed(_) => "bypass stopped",
         Phase::On => "bypass is on",
     };
     let bypass = if s.check_path == Some(CheckPath::Bypass) { format!("{bypass}{sites}") } else { bypass.to_string() };
     let w = &s.warp;
-    let busy = w.busy.is_some() || w.status.as_deref() == Some("Connecting");
-    let icon = if warp_connected(s) { "on" } else if busy { "working" } else { bypass_icon };
+    let busy = w.activity.is_some() || w.status.as_deref() == Some("Connecting");
+    let icon = if warp_connected(s) {
+        if w.full_tunnel { "on" } else { "partial" }
+    } else if busy {
+        "working"
+    } else {
+        bypass_icon
+    };
     let tip = if !w.installed {
         format!("Splitwire: {bypass}")
     } else {
-        let warp = if w.job == Some(WarpJob::Disconnect) || w.stopping {
-            "WARP is disconnecting…".to_string()
-        } else if busy {
-            "WARP is connecting…".to_string()
-        } else if warp_connected(s) {
-            let sites = if s.check_path == Some(CheckPath::Warp) { sites.as_str() } else { "" };
-            format!("WARP is on{sites}")
-        } else {
-            "WARP is off".to_string()
+        let warp = match warp_step(s) {
+            Some(Step::Stopping) => "WARP is stopping".to_string(),
+            Some(Step::TurningOff) => "WARP is turning off".to_string(),
+            Some(Step::Trying { i, n, .. }) if i > 0 => format!("WARP connecting (address {i} of {n})"),
+            Some(Step::Connecting { .. } | Step::Trying { .. }) => "WARP connecting".to_string(),
+            Some(_) => "finishing WARP's setup".to_string(),
+            // In the panel's order: not responding, then WARP's own setup, then the hotspot step.
+            None if w.loaded && w.status.is_none() => "WARP isn't responding".to_string(),
+            None if matches!(w.problem, Some(Problem::NotSetUp { .. }))
+                || w.status.as_deref().is_some_and(splitwire_core::warp::status_needs_setup) => "finish WARP's setup first".to_string(),
+            None if w.needs_hotspot && !warp_connected(s) => "WARP needs a one-time setup on a hotspot".to_string(),
+            None if warp_connected(s) && !w.full_tunnel => "WARP is on, but only partly".to_string(),
+            None if warp_connected(s) => {
+                let sites = if s.check_path == Some(CheckPath::Warp) { sites.as_str() } else { "" };
+                format!("WARP is on{sites}")
+            }
+            None if w.status.as_deref() == Some("Connecting") => "WARP is trying to connect".to_string(),
+            None => "WARP is off".to_string(),
         };
         format!("Splitwire: {warp}; {bypass}")
     };
@@ -401,7 +438,7 @@ fn open_settings_window(app: &AppHandle) {
     let shell = app.state::<Shell>();
     let built = WebviewWindowBuilder::new(app, SETTINGS, WebviewUrl::App("settings.html".into()))
         .title("Splitwire Settings")
-        .inner_size(620.0, 540.0)
+        .inner_size(620.0, 640.0)
         .resizable(false)
         .maximizable(false)
         .center()
@@ -431,7 +468,10 @@ enum UiCommand {
     SetOnlyRouted(bool),
     WarpConnect,
     WarpDisconnect,
+    WarpStop,
     WarpFind,
+    OpenInstaller,
+    DismissNotice,
     SetLogin(bool),
 }
 
@@ -447,7 +487,10 @@ impl From<UiCommand> for Command {
             UiCommand::SetOnlyRouted(b) => Command::SetOnlyRouted(b),
             UiCommand::WarpConnect => Command::WarpConnect,
             UiCommand::WarpDisconnect => Command::WarpDisconnect,
+            UiCommand::WarpStop => Command::WarpStop,
             UiCommand::WarpFind => Command::WarpFind,
+            UiCommand::OpenInstaller => Command::OpenInstaller,
+            UiCommand::DismissNotice => Command::DismissNotice,
             UiCommand::SetLogin(b) => Command::SetLogin(b),
         }
     }
@@ -478,9 +521,40 @@ fn show_log(shell: tauri::State<'_, Shell>) {
 }
 
 /// "Get Cloudflare WARP": downloads Cloudflare's installer and runs it (the controller's
-/// `get_warp`; it opens WARP's page if the download fails).
+/// `get_warp`).
 #[tauri::command]
 fn get_warp(shell: tauri::State<'_, Shell>) { shell.send(Command::GetWarp); }
+
+/// "Help": the offline picture guide, "Start here.png" next to Splitwire.exe, in the system's
+/// image viewer (the folder if it's missing). Offline on purpose: the networks where help is
+/// needed often block GitHub.
+#[tauri::command]
+fn open_help(shell: tauri::State<'_, Shell>) { help(&shell); }
+
+fn help(shell: &Shell) {
+    let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) else { return };
+    let png = dir.join("Start here.png");
+    if shell.opts.is_demo() {
+        eprintln!("demo: would open {}", png.display());
+        return;
+    }
+    if png.is_file() {
+        open_path(&png.to_string_lossy());
+    } else {
+        splitwire_core::log!("{} is missing; opening its folder", png.display());
+        open_path(&dir.to_string_lossy());
+    }
+}
+
+/// "Open WARP": the Cloudflare WARP app.
+#[tauri::command]
+fn open_warp_app(shell: tauri::State<'_, Shell>) {
+    if shell.opts.is_demo() {
+        eprintln!("demo: would open the Cloudflare WARP app");
+        return;
+    }
+    splitwire_core::warp::open_app();
+}
 
 #[tauri::command]
 fn quit(app: AppHandle) {
@@ -545,13 +619,14 @@ fn open_path(path: &str) { splitwire_core::open_path(path) }
 // MARK: - Tray
 
 fn build_tray(app: &AppHandle) -> tauri::Result<TrayParts> {
-    let warp = MenuItem::with_id(app, "warp", "Connect WARP", false, None::<&str>)?;
-    let toggle = MenuItem::with_id(app, "toggle", "Turn Bypass On", true, None::<&str>)?;
-    let check = MenuItem::with_id(app, "check", "Check Now", false, None::<&str>)?;
+    let warp = MenuItem::with_id(app, "warp", "Turn WARP on", false, None::<&str>)?;
+    let toggle = MenuItem::with_id(app, "toggle", "Turn the bypass on", true, None::<&str>)?;
+    let check = MenuItem::with_id(app, "check", "Check test sites now", false, None::<&str>)?;
+    let help_item = MenuItem::with_id(app, "help", "Help", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", "Quit Splitwire", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&warp, &toggle, &check, &sep, &settings, &quit_item])?;
+    let menu = Menu::with_items(app, &[&warp, &toggle, &check, &sep, &help_item, &settings, &quit_item])?;
     let icon = TrayIconBuilder::with_id("splitwire")
         .icon(tray_image("off"))
         .tooltip("Splitwire")
@@ -562,16 +637,13 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayParts> {
             match e.id().as_ref() {
                 "warp" => {
                     let Some(s) = shell.backend.get().map(|b| b.state()) else { return };
-                    if !s.warp.installed {
-                        shell.send(Command::GetWarp);
-                    } else if warp_on(&s) {
-                        shell.send(Command::WarpDisconnect);
-                    } else {
-                        shell.send(Command::WarpConnect);
+                    if let Some(c) = warp_menu_command(&s) {
+                        shell.send(c);
                     }
                 }
                 "toggle" => shell.send(Command::Toggle),
                 "check" => shell.send(Command::CheckNow),
+                "help" => help(&shell),
                 "settings" => open_settings_window(app),
                 "quit" => quit(app.clone()),
                 _ => {}
@@ -621,7 +693,8 @@ fn main() {
     let app = builder
         .manage(shell)
         .invoke_handler(tauri::generate_handler![
-            get_state, send, open_settings, show_log, get_warp, quit, hide_panel, resize_panel, window_ready, snap
+            get_state, send, open_settings, show_log, get_warp, open_help, open_warp_app, quit, hide_panel, resize_panel,
+            window_ready, snap
         ])
         .setup(move |app| {
             if quit_only {
@@ -685,7 +758,8 @@ mod tests {
             r#"{"cmd":"check_now"}"#, r#"{"cmd":"save_flags","arg":"--split 1"}"#,
             r#"{"cmd":"save_sites","arg":"a.com\nb.com"}"#, r#"{"cmd":"save_routed","arg":"a.com"}"#,
             r#"{"cmd":"set_only_routed","arg":true}"#, r#"{"cmd":"warp_connect"}"#, r#"{"cmd":"warp_disconnect"}"#,
-            r#"{"cmd":"warp_find"}"#, r#"{"cmd":"set_login","arg":false}"#,
+            r#"{"cmd":"warp_find"}"#, r#"{"cmd":"set_login","arg":false}"#, r#"{"cmd":"warp_stop"}"#,
+            r#"{"cmd":"open_installer"}"#, r#"{"cmd":"dismiss_notice"}"#,
         ];
         for c in cases {
             let ui: UiCommand = serde_json::from_str(c).unwrap_or_else(|e| panic!("{c}: {e}"));
@@ -700,22 +774,54 @@ mod tests {
     fn tray_warp_first() {
         let mut s = demo::sample_for_test("on-mixed");
         assert_eq!(tray_look(&s), ("partial", "Splitwire: WARP is off; bypass is on, 3 of 6 test sites open".to_string()));
-        assert_eq!(warp_menu(&s), ("Connect WARP", true));
+        assert_eq!(warp_menu(&s), ("Turn WARP on", true));
 
         let s2 = demo::sample_for_test("warp-on");
         assert_eq!(tray_look(&s2), ("on", "Splitwire: WARP is on, 6 of 6 test sites open; bypass is off".to_string()));
-        assert_eq!(warp_menu(&s2), ("Disconnect WARP", true));
+        assert_eq!(warp_menu(&s2), ("Turn WARP off", true));
+        assert!(matches!(warp_menu_command(&s2), Some(Command::WarpDisconnect)));
 
         let s3 = demo::sample_for_test("both-on");
         assert_eq!(tray_look(&s3).0, "on");
 
-        let s4 = demo::sample_for_test("warp-connecting");
-        assert_eq!(tray_look(&s4).0, "working");
-        assert_eq!(warp_menu(&s4), ("Disconnect WARP", true), "stops the search");
+        let s4 = demo::sample_for_test("warp-trying");
+        assert_eq!(tray_look(&s4), ("working", "Splitwire: WARP connecting (address 3 of 16); bypass is on, 3 of 6 test sites open".to_string()));
+        assert_eq!(warp_menu(&s4), ("Stop connecting", true), "the only way to give up besides the panel's Stop");
+        assert!(matches!(warp_menu_command(&s4), Some(Command::WarpStop)));
 
         let s5 = demo::sample_for_test("warp-missing");
         assert_eq!(tray_look(&s5), ("partial", "Splitwire: bypass is on, 3 of 6 test sites open".to_string()));
         assert_eq!(warp_menu(&s5), ("Get Cloudflare WARP…", true));
+
+        let setup = demo::sample_for_test("warp-setup");
+        assert_eq!(tray_look(&setup).1, "Splitwire: finishing WARP's setup; bypass is off");
+        assert_eq!(warp_menu(&setup), ("Finishing WARP's setup…", false), "nothing to stop while WARP's setup changes");
+        assert!(warp_menu_command(&setup).is_none());
+
+        let hotspot = demo::sample_for_test("hotspot");
+        assert_eq!(tray_look(&hotspot).1, "Splitwire: WARP needs a one-time setup on a hotspot; bypass is off");
+        assert_eq!(warp_menu(&hotspot), ("Turn WARP on", true));
+
+        // WARP's own setup comes before the hotspot step, as in the panel.
+        for name in ["hotspot-not-set-up", "not-set-up", "setup-status"] {
+            let not_set_up = demo::sample_for_test(name);
+            assert_eq!(tray_look(&not_set_up).1, "Splitwire: finish WARP's setup first; bypass is off", "{name}");
+        }
+
+        let on_anyway = demo::sample_for_test("hotspot-connected");
+        assert_eq!(tray_look(&on_anyway).1, "Splitwire: WARP is on, 6 of 6 test sites open; bypass is off", "the card replaces off, not on");
+        assert_eq!(warp_menu(&on_anyway), ("Turn WARP off", true));
+
+        let partly = demo::sample_for_test("warp-partly");
+        assert_eq!(tray_look(&partly), ("partial", "Splitwire: WARP is on, but only partly; bypass is off".to_string()));
+
+        let stopping = demo::sample_for_test("stopping");
+        assert_eq!(warp_menu(&stopping), ("Stopping…", false));
+        assert!(!warp_on(&stopping));
+
+        let gone = demo::sample_for_test("not-responding");
+        assert_eq!(tray_look(&gone).1, "Splitwire: WARP isn't responding; bypass is off");
+        assert_eq!(warp_menu(&gone), ("Turn WARP on", false));
 
         s.phase = Phase::Off;
         s.results.clear();
