@@ -317,7 +317,7 @@ mark.marker { color: var(--ink); background: linear-gradient(transparent 58%, rg
 .shot-row img:nth-child(2) { animation-delay: .06s; } .shot-row img:nth-child(3) { animation-delay: .12s; } .shot-row img:nth-child(4) { animation-delay: .18s; }
 .shot-row.is-phone img { border-radius: 28px; }
 .shot-row img { object-fit: contain; }
-.shot-row img[width="358"] { height: auto; max-height: 435px; max-width: 100%; }
+.shot-row img[width="358"] { height: auto; max-height: 384px; max-width: 100%; }
 @keyframes shot { from { opacity: 0; transform: translateY(14px) scale(.98); } }
 
 /* is it for you */
@@ -384,9 +384,9 @@ mark.marker { color: var(--ink); background: linear-gradient(transparent 58%, rg
 .qr img { width: 100%; height: 100%; }
 @media (max-width: 560px) { .dl-qr { display: none; } }
 .how { grid-column: 1 / -1; list-style: none; margin: 0; padding: 8px 24px; counter-reset: s; display: grid; grid-template-columns: repeat(4, 1fr); gap: 0 28px; }
-.how[data-steps="android"] { grid-template-columns: repeat(3, 1fr); }
-@media (max-width: 1000px) { .how, .how[data-steps="android"] { grid-template-columns: 1fr 1fr; } }
-@media (max-width: 600px) { .how, .how[data-steps="android"] { grid-template-columns: 1fr; } .how li + li { border-top: 1px solid var(--line); } }
+.how[data-steps="android"], .how[data-steps="macos"], .how[data-steps="windows"] { grid-template-columns: repeat(3, 1fr); }
+@media (max-width: 1000px) { .how, .how[data-steps] { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 600px) { .how, .how[data-steps] { grid-template-columns: 1fr; } .how li + li { border-top: 1px solid var(--line); } }
 .how li { counter-increment: s; position: relative; padding: 18px 0 18px 40px; font-size: 14.5px; color: var(--mute); }
 .how li::before { content: counter(s); position: absolute; left: 0; top: 16px; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font: 500 12px/1 var(--mono); color: var(--ink); background: var(--s4); border: 1px solid var(--line2); }
 .how li.hl::before { background: var(--ink); color: #000; border-color: var(--ink); }

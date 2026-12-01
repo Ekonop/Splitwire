@@ -13,6 +13,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -174,13 +175,17 @@ private fun SitesEditor(state: UiState, api: SplitwireApi) {
             maxLines = 14,
             keyboardOptions = PlainKeyboard,
         )
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Caption(pluralStringResource(R.plurals.entries, lines.size, lines.size), Modifier.weight(1f))
+        Caption(pluralStringResource(R.plurals.entries, lines.size, lines.size), Modifier.padding(top = 8.dp))
+        // Its own line, and the buttons wrap: their labels are too long to share a row on a phone.
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
             TextButton(onClick = { text = Defaults.SITES.joinToString("\n") }, enabled = lines != Defaults.SITES) {
                 Text(stringResource(R.string.restore_defaults))
             }
             TextButton(onClick = { text = saved }, enabled = dirty) { Text(stringResource(R.string.revert)) }
-            Spacer(Modifier.width(4.dp))
             Button(onClick = { api.saveSites(lines.joinToString("\n")) }, enabled = dirty && lines.isNotEmpty()) {
                 Text(stringResource(R.string.save))
             }

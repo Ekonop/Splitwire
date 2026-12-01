@@ -69,6 +69,23 @@ function text(c, s, x, y, o = {}) {
   const ga = c.globalAlpha; c.globalAlpha = ga * (o.alpha ?? 1); c.fillText(s, x, y); c.globalAlpha = ga;
 }
 function tw(c, s, size, weight = 500, mono = false) { font(c, size, weight, mono ? MONO : FONT, mono ? 0 : -0.01); return c.measureText(s).width; }
+/* Wrapped text, top line centred at y. Shrinks a little (to 85%) rather than run past maxLines. */
+function paragraph(c, s, x, y, maxW, maxLines, o = {}) {
+  const words = s.split(' ');
+  let size = o.size || 13.5, lines;
+  for (;;) {
+    lines = []; let line = '';
+    for (const wd of words) {
+      const t = line ? line + ' ' + wd : wd;
+      if (line && tw(c, t, size, o.weight || 500) > maxW) { lines.push(line); line = wd; } else line = t;
+    }
+    if (line) lines.push(line);
+    if (lines.length <= maxLines || size <= (o.size || 13.5) * 0.85) break;
+    size -= 0.5;
+  }
+  const lh = o.lh || size * 1.42;
+  lines.slice(0, maxLines).forEach((ln, i) => text(c, ln, x, y + i * lh, { ...o, size }));
+}
 if (!CanvasRenderingContext2D.prototype.roundRect) {
   CanvasRenderingContext2D.prototype.roundRect = function (x, y, w, h, r) {
     this.moveTo(x + r, y); this.arcTo(x + w, y, x + w, y + h, r); this.arcTo(x + w, y + h, x, y + h, r);
@@ -164,7 +181,6 @@ function finish(L) {
   const p = L.panel;
   L.hit = {
     toggle: { x: p.x + p.w - 24 - 64, y: p.y + 50 + 28, w: 64, h: 36 },
-    find: { x: p.x + 24, y: p.y + 50 + 184, w: 230, h: 36 },
   };
   return L;
 }
@@ -181,6 +197,8 @@ const PROBES = [
 const PROBE_DUR = 30;
 
 function connectedness(f) { return E.outC(P(f, T.on, T.on + 14)); }
+// The switch is locked while Splitwire works on WARP (from the click until WARP is on).
+const locked = f => f >= T.click && f < T.on;
 
 function drawDiagram(c, L, f) {
   const on = connectedness(f);
@@ -357,7 +375,7 @@ function drawProbe(c, L, f, s0, path, blocked) {
   }
 }
 
-/* ---------- the panel (layout from the macOS app, docs/screenshots/mac-warp-dark.png) ---------- */
+/* ---------- the panel (layout after the macOS app's WARP card; texts from Sources/WarpCard.swift and Views.swift) ---------- */
 function toggle(c, x, y, k, col) {
   const w = 64, h = 36;
   rr(c, x, y, w, h, 18); c.fillStyle = col; c.fill();
@@ -399,32 +417,31 @@ function drawPanel(c, L, f) {
   } else {
     mark(c, ox, oy, 24, connecting ? C.ink2 : '#6b6b6b', mixHex('#2a2a2a', '#2a2a2a', 0));
   }
-  // switch: kicked on at the click, sprung (420/38); turns green on connect
+  // switch: kicked on at the click, sprung (420/38); turns green on connect. Locked (dimmed)
+  // while Splitwire works on WARP, as in the app.
   const k = spring(f, T.click);
   const tcol = on > 0 ? mixHex('#3f3f46', C.good, on) : '#3f3f46';
+  c.save(); c.globalAlpha = locked(f) ? 0.5 : 1;
   toggle(c, L.hit.toggle.x, L.hit.toggle.y, k, tcol);
-  // title + subtitle
-  swapText(c, [[0, 'WARP is off'], [T.warp, 'Connecting…'], [T.search, 'Searching…'], [T.on, 'WARP is on']], f, x + 24, cy + 138, { size: 29, weight: 700, ls: -0.03 });
-  let sub = 'Turn on to connect', subCol = C.mute;
-  if (f >= T.warp) sub = 'Trying ' + DEFAULT_EP;
-  if (f >= T.search) sub = 'Trying ' + decoded(CAND, f, T.search).out;
-  if (f >= T.on) { sub = 'via ' + CAND; subCol = C.mute; }
-  text(c, sub, x + 24, cy + 168, { size: 15, color: subCol, mono: f >= T.warp && f < T.on });
-  // the button doubles as progress while WARP waits (14 s) and while searching
-  const b = L.hit.find;
-  rr(c, b.x, b.y, b.w, b.h, 18); c.fillStyle = '#1f1f1f'; c.fill();
-  let prog = 0, blabel = 'Find a working endpoint';
-  if (f >= T.warp && f < T.search) { prog = P(f, T.warp, T.search); blabel = 'Waiting for WARP · 14 s'; }
-  else if (f >= T.search && f < T.on) { prog = P(f, T.search, T.shake); blabel = f < T.shake ? 'Trying endpoint 1 of 16' : 'Handshake ✓'; }
-  if (prog > 0) {
-    c.save(); rr(c, b.x, b.y, b.w, b.h, 18); c.clip();
-    c.fillStyle = f < T.search ? 'rgba(251,191,36,0.16)' : 'rgba(250,250,250,0.10)'; c.fillRect(b.x, b.y, b.w * prog, b.h); c.restore();
+  c.restore();
+  // title + the line under it: the app's own words (Sources/WarpCard.swift, windows/app/ui/panel.js)
+  swapText(c, [[0, 'WARP is off'], [T.warp, 'Connecting…'], [T.on, 'WARP is on']], f, x + 24, cy + 126, { size: 29, weight: 700, ls: -0.03 });
+  let body = 'Turn it on to open sites and apps this network blocks.';
+  if (f >= T.warp) body = "Trying WARP's own addresses. On a network that blocks WARP this can take up to 7 minutes. You can close this panel.";
+  if (f >= T.search) body = 'Trying other addresses: 1 of 16. Up to 6 minutes left. Slow is normal on a network that blocks WARP.';
+  if (f >= T.on) body = 'Blocked sites and apps should work now.';
+  const bodyAt = [[0, 0], [T.warp, T.warp], [T.search, T.search], [T.on, T.on]].reduce((a, [f0]) => f >= f0 ? f0 : a, 0);
+  const bf = bodyAt === 0 ? 1 : E.outC(P(f, bodyAt, bodyAt + 10));
+  paragraph(c, body, x + 24, cy + 156, w - 48, 3, { color: C.mute, alpha: bf });
+  // the bar while a job runs: moving while WARP tries its own addresses, then 1 of 16
+  if (f >= T.warp && f < T.on) {
+    const bx = x + 24, bw = w - 48, byy = cy + 214;
+    rr(c, bx, byy, bw, 5, 2.5); c.fillStyle = '#262626'; c.fill();
+    c.save(); rr(c, bx, byy, bw, 5, 2.5); c.clip(); c.fillStyle = C.ink;
+    if (f < T.search) { const t = ((f - T.warp) % 40) / 40, seg = bw * 0.32; c.fillRect(bx - seg + t * (bw + seg), byy, seg, 5); }
+    else c.fillRect(bx, byy, bw / 16, 5);
+    c.restore();
   }
-  // magnifier
-  const mx = b.x + 22, my = b.y + b.h / 2;
-  c.strokeStyle = C.ink2; c.lineWidth = 1.8; circle(c, mx - 1, my - 1, 5.5); c.stroke();
-  c.beginPath(); c.moveTo(mx + 3, my + 3); c.lineTo(mx + 7, my + 7); c.stroke();
-  text(c, blabel, b.x + 40, my, { size: 14, weight: 600, color: C.ink });
 
   // Bypass card
   const by = y + 302;
@@ -432,8 +449,9 @@ function drawPanel(c, L, f) {
   rr(c, x + 16, by + 14, 44, 44, 11); c.fillStyle = '#222'; c.fill();
   c.save(); c.translate(x + 38 - 10, by + 36 - 10); c.scale(20 / 24, 20 / 24); c.strokeStyle = '#777'; c.lineWidth = 1.8; c.stroke(SHIELD);
   c.beginPath(); c.moveTo(4, 3); c.lineTo(20, 21); c.stroke(); c.restore();
-  text(c, 'Bypass', x + 74, by + 27, { size: 17, weight: 700 });
-  text(c, 'ByeDPI · Off', x + 74, by + 49, { size: 14, color: C.mute });
+  text(c, 'Bypass', x + 74, by + 22, { size: 17, weight: 700 });
+  text(c, 'Off · for websites', x + 74, by + 43, { size: 12.5, color: C.mute });       // the app's line, in two
+  text(c, 'blocked by name', x + 74, by + 58, { size: 12.5, color: C.mute });
   toggle(c, x + w - 24 - 64, by + 18, 0, '#3f3f46');
 
   // Test sites card
@@ -442,7 +460,7 @@ function drawPanel(c, L, f) {
   text(c, 'Test sites', x + 20, sy + 26, { size: 17, weight: 700 });
   let open = 0; SITES.forEach((_, i) => { if (f >= T.sites + i * 12) open++; });
   const checking = f >= T.on && open < SITES.length;
-  const badge = f < T.on ? 'not checked' : `${open} / 6 open`;
+  const badge = f < T.on ? 'Off' : open === 0 ? 'Checking' : `${open} of 6 open`;
   const bw = tw(c, badge, 13, 600) + 22, bx = x + 118;
   const allOpen = open === SITES.length;
   rr(c, bx, sy + 14, bw, 24, 12); c.fillStyle = allOpen ? 'rgba(34,197,94,0.14)' : '#222'; c.fill();
@@ -455,13 +473,13 @@ function drawPanel(c, L, f) {
     const ry = sy + 63 + i * 19, ft = T.sites + i * 12, isOpen = f >= ft;
     const pop = isOpen ? E.outBack(P(f, ft, ft + 8)) : 1;
     let dot = '#3a3a3a', st = '–', scol = C.faint;
-    if (f >= T.on && !isOpen) { dot = mixHex('#3a3a3a', C.warn, 0.5 + 0.5 * Math.sin(f * 0.3 + i)); st = 'Checking'; scol = C.mute; }
+    if (f >= T.on && !isOpen) { dot = mixHex('#3a3a3a', C.warn, 0.5 + 0.5 * Math.sin(f * 0.3 + i)); st = ''; }
     if (isOpen) { dot = C.good; st = 'Open'; scol = C.good; }
     circle(c, x + 26, ry, 4 * pop); c.fillStyle = dot; c.fill();
     text(c, s, x + 42, ry, { size: 13.5, weight: 500, color: f >= T.on ? C.ink : C.mute });
     text(c, st, x + w - 22, ry, { size: 13, weight: 600, align: 'right', color: scol });
   });
-  const foot = f >= T.check ? 'Checked just now · next in 90 s' : allOpen ? 'Checked just now' : f >= T.on ? 'Checking through WARP…' : '';
+  const foot = allOpen ? 'Checked through WARP · just now' : f < T.on ? 'Turn WARP or the bypass on to check these.' : '';
   if (foot) text(c, foot, x + 20, sy + 179, { size: 12, color: C.faint });
   if (f >= T.check) { // health-check pulse
     const t = P(f, T.check, T.check + 24);
@@ -504,7 +522,7 @@ function render(c, L, frame, opts = {}) {
 const CAPTIONS = {
   off:    'On this network the WARP app sits at <b>Connecting…</b> forever. Click the switch.',
   block:  "WARP tries its own addresses. The firewall drops them by IP: <b>only WARP uses them</b>, so blocking costs nothing.",
-  search: 'No handshake within 14 s, so Splitwire works through other Cloudflare endpoints, <b>one at a time</b>.',
+  search: "WARP doesn't connect within 18 s, so Splitwire switches it to WireGuard and tries other Cloudflare addresses, <b>one at a time</b>, up to 16.",
   shake:  '<b>188.114.97.1:854</b> answers the WireGuard handshake. That range also carries ordinary web traffic, so it stays open.',
   on:     'Connected. The firewall sees only encrypted UDP to a Cloudflare address. <b>Every test site opens.</b>',
   check:  'Sites are checked again every 90 s, through WARP, never directly, so you always know it still works.',
@@ -609,18 +627,17 @@ function mount(root) {
     if (e.key === ' ') { playBtn.click(); e.preventDefault(); }
   });
 
-  // canvas hit targets: the switch and "Find a working endpoint"
+  // canvas hit target: the switch (locked while Splitwire works on WARP, as in the app)
   const toLogical = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) / r.width * L.W, (e.clientY - r.top) / r.height * L.H]; };
   const inside = ([x, y], h, pad = 8) => x >= h.x - pad && x <= h.x + h.w + pad && y >= h.y - pad && y <= h.y + h.h + pad;
-  cv.addEventListener('pointermove', e => { const p = toLogical(e); cv.style.cursor = inside(p, L.hit.toggle) || inside(p, L.hit.find) ? 'pointer' : 'default'; });
+  const fNow = () => ((frame % LEN) + LEN) % LEN;
+  cv.addEventListener('pointermove', e => { cv.style.cursor = inside(toLogical(e), L.hit.toggle) && !locked(fNow()) ? 'pointer' : 'default'; });
   cv.addEventListener('click', e => {
-    const p = toLogical(e), f = ((frame % LEN) + LEN) % LEN;
-    if (inside(p, L.hit.toggle)) {
+    const p = toLogical(e), f = fNow();
+    if (inside(p, L.hit.toggle) && !locked(f)) {
       userDriven = true;
       if (f < T.click) { cursorOn = false; seek(T.click); play(true); }   // turn on: start the connection
       else { seek(0); play(false); }                         // turn off: back to the start
-    } else if (inside(p, L.hit.find)) {
-      userDriven = true; seek(T.search); play(true);
     }
   });
 

@@ -132,12 +132,12 @@
       <li class="step rv" style="--i:0">
         <span class="step-n mono">01</span>
         <h3>Tries other endpoints</h3>
-        <p>Works through candidate <code>IP:port</code> pairs, <code>188.114.97.1:854</code> and <code>188.114.98.1:500</code> first, and keeps the first one that completes a WireGuard handshake.</p>
+        <p>On macOS and Windows it works through up to 16 candidate <code>IP:port</code> pairs, <code>188.114.97.1:854</code> and <code>188.114.98.1:500</code> first, 18 s each, and keeps the first one that completes a WireGuard handshake. Android pings 32 at once, tries the few that answer, then the rest one by one. The panel shows how far it is.</p>
       </li>
       <li class="step rv" style="--i:1">
         <span class="step-n mono">02</span>
         <h3>WireGuard, not MASQUE</h3>
-        <p>Newer WARP versions prefer MASQUE, which didn't connect on the network this was built on. Splitwire switches the tunnel to WireGuard.</p>
+        <p>Newer WARP versions prefer MASQUE, which networks like this block. Splitwire switches the tunnel to WireGuard and gets WARP the WireGuard key it needs. On macOS and Windows, if the network blocks that step too, it's a one-time trip to your phone's hotspot; back on your usual Wi-Fi, WARP turns on by itself.</p>
       </li>
       <li class="step rv" style="--i:2">
         <span class="step-n mono">03</span>
@@ -201,7 +201,7 @@
           <li><s>servers</s></li><li><s>accounts</s></li><li><s>telemetry</s></li>
         </ul></div>
         <h3>Nothing of its own in the middle</h3>
-        <p>No servers, no accounts, no telemetry. The only requests it makes itself are health checks, <code>warp-cli</code> calls, and on Android a device registration with Cloudflare's client API.</p>
+        <p>No servers, no accounts, no telemetry. The only requests it makes itself are health checks, <code>warp-cli</code> calls, the WARP installer download when you click <b>Get Cloudflare WARP</b>, and on Android a device registration with Cloudflare's client API and a daily check on GitHub for a newer release (you can turn it off in Settings).</p>
       </article>
 
       <article class="card c-small rv" style="--i:5">
@@ -226,12 +226,13 @@
     </div>
     <div class="shots rv" style="--i:3">
       <div class="shot-row" role="tabpanel" data-panel="shots:macos">
-        <img src="screenshots/mac-warp-dark.png" width="720" height="1204" loading="lazy" alt="macOS panel: WARP is on via 188.114.97.1:854, six of six test sites open">
-        <img src="screenshots/mac-both-dark.png" width="720" height="1204" loading="lazy" alt="macOS panel: bypass on with mixed results, dark">
-        <img src="screenshots/mac-bypass-light.png" width="720" height="1234" loading="lazy" alt="macOS panel: WARP not installed, bypass on, light">
+        <img src="screenshots/mac-warp-dark.png" width="720" height="1127" loading="lazy" alt="macOS panel: WARP is on, six of six test sites open through WARP">
+        <img src="screenshots/mac-hotspot-light.png" width="720" height="1490" loading="lazy" alt="macOS panel: one-time setup, use your phone's hotspot, three numbered steps, light">
+        <img src="screenshots/mac-both-dark.png" width="720" height="1127" loading="lazy" alt="macOS panel: bypass on with mixed results, dark">
+        <img src="screenshots/mac-bypass-light.png" width="720" height="1285" loading="lazy" alt="macOS panel: WARP not installed, bypass on, light">
       </div>
       <div class="shot-row" role="tabpanel" data-panel="shots:windows" hidden>
-        <img src="screenshots/windows-panel-light.png" width="358" height="435" loading="lazy" alt="Windows tray panel: WARP off, bypass on, 3 of 6 test sites open">
+        <img src="screenshots/windows-panel-light.png" width="358" height="384" loading="lazy" alt="Windows tray panel: WARP off, bypass on, 3 of 6 test sites open">
       </div>
       <div class="shot-row is-phone" role="tabpanel" data-panel="shots:android" hidden>
         <img src="screenshots/android-setup-dark.png" width="540" height="1200" loading="lazy" alt="Android: accepting Cloudflare's terms, dark">
@@ -306,13 +307,14 @@
         <p class="alt-h"><span class="tag tag-good">no warning</span> Or install from Terminal</p>
         <div class="cmd"><code class="mono">curl -fsSL https://raw.githubusercontent.com/arpanz/Splitwire/main/install.sh | bash</code>
           <button class="copy" type="button" data-copy="curl -fsSL https://raw.githubusercontent.com/arpanz/Splitwire/main/install.sh | bash" aria-label="Copy command"><span>Copy</span></button></div>
-        <p class="alt-note">Files fetched with curl aren't quarantined, so macOS opens the app without the "can't be opened" warning a browser download gets. No password needed. If WARP isn't installed, it offers to get Cloudflare's installer too.</p>
+        <p class="alt-note">Files fetched with curl aren't quarantined, so macOS opens the app without the "can't be opened" warning a browser download gets. No password needed for Splitwire. If WARP isn't installed, it offers to get Cloudflare's installer too (that one asks for your password).</p>
       </div>
       <ol class="how" data-steps="macos">
         <li><b>Unzip</b> and move <b>Splitwire.app</b> to Applications, then open it.</li>
         <li>When macOS says it can't be opened, click <b>Done</b>. Then go to <b>System Settings → Privacy &amp; Security</b>, scroll down and click <b>Open Anyway</b>.</li>
         <li>Click the shield in the menu bar. No WARP yet? Click <b>Get Cloudflare WARP</b>: Splitwire downloads Cloudflare's installer and opens it (it asks for your password). Then accept WARP's terms in its app. <span class="mute">(Skip this if you only want the bypass. Download blocked? Use your phone's hotspot once, or get it from <a class="link" href="https://one.one.one.one/">one.one.one.one</a>.)</span></li>
-        <li>Turn <b>WARP</b> on.</li>
+        <li>Turn <b>WARP</b> on and wait for <b>WARP is on</b>. On a network that blocks WARP this can take up to 7 minutes; the panel shows how far it is ("Trying other addresses: 3 of 16").</li>
+        <li>Only if Splitwire says <b>One-time setup: use your phone's hotspot</b>: connect to the hotspot, turn WARP on, and wait for <b>Done. WARP is set up.</b> Back on your usual Wi-Fi, WARP turns on by itself. <span class="mute">(Lost? The <b>Help</b> button in the panel opens a picture guide.)</span></li>
       </ol>
     </div>
 
@@ -331,13 +333,14 @@
         <p class="alt-h"><span class="tag tag-good">no warning</span> Or install from PowerShell</p>
         <div class="cmd"><code class="mono">irm https://raw.githubusercontent.com/arpanz/Splitwire/main/install.ps1 | iex</code>
           <button class="copy" type="button" data-copy="irm https://raw.githubusercontent.com/arpanz/Splitwire/main/install.ps1 | iex" aria-label="Copy command"><span>Copy</span></button></div>
-        <p class="alt-note">Open PowerShell from the Start menu and paste it. No admin rights. Installs to your user folder and adds Splitwire to the Start menu. If WARP isn't installed, it offers to get Cloudflare's installer too.</p>
+        <p class="alt-note">Open PowerShell from the Start menu and paste it. No admin rights for Splitwire. Installs to your user folder and adds Splitwire to the Start menu. If WARP isn't installed, it offers to get Cloudflare's installer too (Windows asks for admin permission for that one).</p>
       </div>
       <ol class="how" data-steps="windows">
-        <li><b>Extract the whole zip</b> to a folder and run <b>Splitwire.exe</b>. Keep <code>ciadpi.exe</code> next to it.</li>
+        <li><b>Extract the whole zip</b> to a folder and run <b>Splitwire.exe</b>. Keep <code>ciadpi.exe</code> next to it. <b>Start here.png</b> in the folder shows every step in pictures.</li>
         <li>If SmartScreen says "Windows protected your PC", click <b>More info → Run anyway</b>.</li>
         <li>Click the shield in the taskbar tray (under <b>^</b> if hidden). No WARP yet? Click <b>Get Cloudflare WARP</b>: Splitwire downloads Cloudflare's installer and starts it (Windows asks for admin permission). Then accept WARP's terms in its app. <span class="mute">(Skip this if you only want the bypass. Download blocked? Use your phone's hotspot once, or get it from <a class="link" href="https://one.one.one.one/">one.one.one.one</a>.)</span></li>
-        <li>Turn <b>WARP</b> on.</li>
+        <li>Turn <b>WARP</b> on and wait for <b>WARP is on</b>. On a network that blocks WARP this can take up to 7 minutes; the panel shows how far it is, and <b>Stop</b> gives up.</li>
+        <li>Only if Splitwire says <b>One-time setup: use your phone's hotspot</b>: connect to the hotspot, turn WARP on, and wait for <b>Done. WARP is set up.</b> Back on your usual Wi-Fi, WARP turns on by itself. <span class="mute">(The <b>Help</b> button opens the picture guide too.)</span></li>
       </ol>
     </div>
 
@@ -361,7 +364,7 @@
       <ol class="how" data-steps="android">
         <li>Open the downloaded <b>Splitwire-android.apk</b>. If asked, allow your browser to install apps.</li>
         <li>Open Splitwire, tap <b>Agree and turn on</b>, then <b>OK</b> when Android asks about the VPN.</li>
-        <li>That's it. No WARP app, no account.</li>
+        <li>That's it. No WARP app, no account. <span class="mute">(If this Wi-Fi blocks the setup, tap <b>Set up over mobile data</b>. It takes a few seconds, and your Wi-Fi can stay on.)</span></li>
       </ol>
     </div>
 
