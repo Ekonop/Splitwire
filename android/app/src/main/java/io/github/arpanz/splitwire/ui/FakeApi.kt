@@ -1,5 +1,6 @@
 package io.github.arpanz.splitwire.ui
 
+import io.github.arpanz.splitwire.AppUpdate
 import io.github.arpanz.splitwire.Defaults
 import io.github.arpanz.splitwire.EndpointTest
 import io.github.arpanz.splitwire.Phase
@@ -23,7 +24,7 @@ import kotlinx.coroutines.launch
  * Screenshot/demo stand-in for the controller: starts from a named preset and simulates the
  * intents (no VPN, no network). Selected by MainActivity when the launch intent has `demo`.
  *
- * Presets: terms, setup, off, starting, on, on-mixed, endpoints, failed, permission, searching.
+ * Presets: terms, setup, off, starting, on, on-mixed, endpoints, update, failed, permission, searching.
  */
 class FakeApi(preset: String) : SplitwireApi {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -89,6 +90,12 @@ class FakeApi(preset: String) : SplitwireApi {
 
     override fun permissionGranted() = start()
 
+    override fun checkForUpdate() {}
+
+    override fun dismissUpdate() = _state.update { it.copy(update = null) }
+
+    override fun setUpdateChecks(on: Boolean) = _state.update { it.copy(updateChecks = on, update = if (on) it.update else null) }
+
     private fun start() {
         scope.launch {
             _state.update { it.copy(phase = Phase.Starting, busy = true, results = emptyList()) }
@@ -146,6 +153,7 @@ class FakeApi(preset: String) : SplitwireApi {
                 "starting" -> ready.copy(phase = Phase.Starting, busy = true)
                 "on" -> ready.copy(phase = Phase.On, lastCheck = now - 12_000, warp = registeredWarp.copy(handshakeAgeSec = 14, via = Via.WIFI),
                     results = Defaults.SITES.map { SiteResult(it, Verdict.PASS, "HTTP 200") })
+                "update" -> ready.copy(update = AppUpdate("0.3.0", "https://github.com/arpanz/Splitwire/releases/latest"))
                 "endpoints" -> ready.copy(phase = Phase.On, lastCheck = now - 12_000,
                     warp = registeredWarp.copy(handshakeAgeSec = 14, via = Via.WIFI, test = demoTest(registeredWarp.endpoint)),
                     results = Defaults.SITES.map { SiteResult(it, Verdict.PASS, "HTTP 200") })

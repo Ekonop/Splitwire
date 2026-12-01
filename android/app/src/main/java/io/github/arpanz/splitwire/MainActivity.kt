@@ -73,6 +73,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        // The process can live for days behind the VPN, so check on each visit (the controller
+        // limits it to once a day). Never in demo mode: no network there.
+        if (fake == null) Splitwire.get(this).checkForUpdate()
+    }
+
     override fun onDestroy() {
         fake?.close()
         super.onDestroy()

@@ -93,7 +93,14 @@ data class UiState(
     val sites: List<String> = Defaults.SITES,
     /** Package names that bypass the VPN entirely (e.g. banking apps). */
     val excludedApps: Set<String> = emptySet(),
+    /** A newer release on GitHub that the user hasn't dismissed; null if none (or not checked). */
+    val update: AppUpdate? = null,
+    /** Check GitHub for a newer release (once a day, when the app opens). */
+    val updateChecks: Boolean = true,
 )
+
+/** A newer Splitwire on GitHub: its version and the APK's download link. */
+data class AppUpdate(val version: String, val url: String)
 
 object Defaults {
     val SITES = listOf("store.steampowered.com", "steamcommunity.com", "epicgames.com", "gog.com", "discord.com", "www.reddit.com")

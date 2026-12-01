@@ -51,6 +51,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -109,7 +111,7 @@ fun SettingsScreen(state: UiState, api: SplitwireApi, demo: Boolean, onBack: () 
             ShortcutsCard(demo)
             ExcludedAppsCard(state, onOpenApps)
             SitesEditor(state, api)
-            AboutCard()
+            AboutCard(state, api)
         }
     }
 }
@@ -211,7 +213,7 @@ private fun ExcludedAppsCard(state: UiState, onOpenApps: () -> Unit) {
 }
 
 @Composable
-private fun AboutCard() {
+private fun AboutCard(state: UiState, api: SplitwireApi) {
     val uri = LocalUriHandler.current
     val url = stringResource(R.string.github_url)
     val version = BuildConfig.VERSION_NAME
@@ -223,6 +225,21 @@ private fun AboutCard() {
                 Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleMedium)
                 Caption(stringResource(R.string.version, version))
             }
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                Text(stringResource(R.string.update_checks), style = MaterialTheme.typography.titleMedium)
+                Caption(stringResource(R.string.update_checks_detail))
+            }
+            val label = stringResource(R.string.update_checks)
+            SpringSwitch(
+                checked = state.updateChecks,
+                onCheckedChange = api::setUpdateChecks,
+                enabled = true,
+                busy = false,
+                modifier = Modifier.semantics { contentDescription = label },
+            )
         }
         Spacer(Modifier.height(12.dp))
         Text(stringResource(R.string.about_text), style = MaterialTheme.typography.bodyMedium)

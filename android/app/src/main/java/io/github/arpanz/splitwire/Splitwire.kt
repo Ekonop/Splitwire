@@ -36,6 +36,11 @@ interface SplitwireApi {
     fun useWarpEndpoint(endpoint: String)
     /** Called after the user granted VPN permission. */
     fun permissionGranted()
+    /** The app came to the front: asks GitHub for a newer release if a day has passed (and checks are on). */
+    fun checkForUpdate()
+    /** Hide the update banner until a release newer than the one shown comes out. */
+    fun dismissUpdate()
+    fun setUpdateChecks(on: Boolean)
 }
 
 /** Access point: `Splitwire.get(context)`. */

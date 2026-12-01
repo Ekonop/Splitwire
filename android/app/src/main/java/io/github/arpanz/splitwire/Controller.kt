@@ -6,6 +6,7 @@ import android.util.Log
 import io.github.arpanz.splitwire.check.parseHosts
 import io.github.arpanz.splitwire.check.probeAll
 import io.github.arpanz.splitwire.vpn.ToggleTile
+import io.github.arpanz.splitwire.update.Updates
 import io.github.arpanz.splitwire.warp.NetPathInfo
 import io.github.arpanz.splitwire.warp.PathKind
 import io.github.arpanz.splitwire.warp.WarpEngine
@@ -21,9 +22,12 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 private const val TAG = "Splitwire"
+private const val UPDATE_EVERY_MS = 24 * 60 * 60 * 1000L
+private const val UPDATE_RETRY_MS = 60 * 60 * 1000L
 
 /** Settings, in SharedPreferences "splitwire". */
 internal class Prefs(context: Context) {
@@ -41,6 +45,27 @@ internal class Prefs(context: Context) {
     var warpTermsAccepted: Boolean
         get() = p.getBoolean("warpTermsAccepted", false)
         set(v) = p.edit().putBoolean("warpTermsAccepted", v).apply()
+    var updateChecks: Boolean
+        get() = p.getBoolean("updateChecks", true)
+        set(v) = p.edit().putBoolean("updateChecks", v).apply()
+    /** System.currentTimeMillis() of the last update check that reached GitHub / of the last try. */
+    var updateCheckedAt: Long
+        get() = p.getLong("updateCheckedAt", 0L)
+        set(v) = p.edit().putLong("updateCheckedAt", v).apply()
+    var updateTriedAt: Long
+        get() = p.getLong("updateTriedAt", 0L)
+        set(v) = p.edit().putLong("updateTriedAt", v).apply()
+    /** The latest release GitHub reported ("0.2.0" and its APK link), kept between checks. */
+    var latestVersion: String?
+        get() = p.getString("latestVersion", null)
+        set(v) = p.edit().putString("latestVersion", v).apply()
+    var latestUrl: String?
+        get() = p.getString("latestUrl", null)
+        set(v) = p.edit().putString("latestUrl", v).apply()
+    /** The release whose banner the user closed. */
+    var dismissedVersion: String?
+        get() = p.getString("dismissedVersion", null)
+        set(v) = p.edit().putString("dismissedVersion", v).apply()
 }
 
 /**
@@ -52,7 +77,10 @@ internal class Prefs(context: Context) {
 internal class Controller(private val context: Context) : SplitwireApi {
     private val prefs = Prefs(context)
     private val _state = MutableStateFlow(
-        UiState(sites = prefs.sites, excludedApps = prefs.excludedApps, warp = WarpState(termsAccepted = prefs.warpTermsAccepted))
+        UiState(
+            sites = prefs.sites, excludedApps = prefs.excludedApps, warp = WarpState(termsAccepted = prefs.warpTermsAccepted),
+            updateChecks = prefs.updateChecks,
+        )
     )
     override val state: StateFlow<UiState> = _state
 
@@ -67,6 +95,7 @@ internal class Controller(private val context: Context) : SplitwireApi {
     private var warpExcluded: Set<String>? = null
     /** Picked in the endpoint list while VPN consent was missing: used by the next start. */
     @Volatile private var pendingEndpoint: String? = null
+    private val updateRunning = AtomicBoolean(false)
     /** Last network-path line logged, to log only changes. */
     private var lastPathLog: String? = null
 
@@ -223,6 +252,51 @@ internal class Controller(private val context: Context) : SplitwireApi {
             if (warpExcluded != null) { w.down(); warpExcluded = null }
             connectTo(w, endpoint, previous)
         }
+    }
+
+    override fun checkForUpdate() = checkForUpdate(force = false)
+
+    /** [force]: ask GitHub even if it was asked recently (the user just turned checks on). */
+    private fun checkForUpdate(force: Boolean) {
+        publishUpdate() // what the last check found, right away
+        if (!prefs.updateChecks || updateRunning.getAndSet(true)) return
+        scope.launch {
+            try {
+                val now = System.currentTimeMillis()
+                // Once a day; after a failed try (GitHub unreachable here), not again for an hour.
+                val recent = now - prefs.updateCheckedAt < UPDATE_EVERY_MS || now - prefs.updateTriedAt < UPDATE_RETRY_MS
+                if (recent && !force) return@launch
+                prefs.updateTriedAt = now
+                val latest = Updates.fetchLatest() ?: return@launch
+                prefs.updateCheckedAt = now
+                prefs.latestVersion = latest.version
+                prefs.latestUrl = latest.url
+                Log.i(TAG, "update check: latest ${latest.version}, installed ${BuildConfig.VERSION_NAME}")
+                publishUpdate()
+            } finally {
+                updateRunning.set(false)
+            }
+        }
+    }
+
+    override fun dismissUpdate() {
+        prefs.dismissedVersion = prefs.latestVersion
+        publishUpdate()
+    }
+
+    override fun setUpdateChecks(on: Boolean) {
+        prefs.updateChecks = on
+        _state.update { it.copy(updateChecks = on) }
+        if (on) checkForUpdate(force = true) else publishUpdate()
+    }
+
+    /** Shows the stored latest release if it's newer than this app and not dismissed (and checks are on). */
+    private fun publishUpdate() {
+        val version = prefs.latestVersion
+        val url = prefs.latestUrl
+        val show = prefs.updateChecks && version != null && url != null &&
+            version != prefs.dismissedVersion && Updates.isNewer(version, BuildConfig.VERSION_NAME)
+        _state.update { it.copy(update = if (show) AppUpdate(version!!, url!!) else null) }
     }
 
     // endregion

@@ -88,6 +88,7 @@ import io.github.arpanz.splitwire.EndpointPing
 import io.github.arpanz.splitwire.EndpointTest
 import io.github.arpanz.splitwire.Via
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
@@ -113,6 +114,23 @@ fun MainScreen(
     ) {
         TopBar(onOpenSettings)
         HeroCard(state, onSetOn, Modifier.entrance(0))
+
+        AnimatedVisibility(state.update != null, enter = expandVertically(smooth()) + fadeIn(), exit = shrinkVertically(smooth()) + fadeOut()) {
+            var last by remember { mutableStateOf(state.update) }
+            state.update?.let { last = it }
+            val update = last ?: return@AnimatedVisibility
+            val uri = LocalUriHandler.current
+            Banner(AppIcons.Download, stringResource(R.string.update_available, update.version), MaterialTheme.colorScheme.onSurface) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    PillButton(onClick = { runCatching { uri.openUri(update.url) } }) {
+                        Text(stringResource(R.string.update_download), fontWeight = FontWeight.SemiBold)
+                    }
+                    IconButton(onClick = api::dismissUpdate) {
+                        Icon(AppIcons.Close, stringResource(R.string.update_dismiss), Modifier.size(20.dp))
+                    }
+                }
+            }
+        }
 
         AnimatedVisibility(state.phase is Phase.Failed, enter = expandVertically(smooth()) + fadeIn(), exit = shrinkVertically(smooth()) + fadeOut()) {
             // The last message stays while the banner animates out.

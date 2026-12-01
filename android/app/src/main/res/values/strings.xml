@@ -86,6 +86,13 @@
     <string name="endpoint_saved">Saved</string>
     <string name="endpoint_use">connect through this endpoint</string>
 
+    <!-- Updates -->
+    <string name="update_available">Splitwire %1$s is out.</string>
+    <string name="update_download">Download</string>
+    <string name="update_dismiss">Hide until the next version</string>
+    <string name="update_checks">Check for updates</string>
+    <string name="update_checks_detail">Once a day, asks GitHub for the newest release. Nothing about you is sent, but GitHub sees your IP address.</string>
+
     <!-- Settings -->
     <string name="apply">Apply</string>
     <string name="sites_info">Checked through WARP every 90 seconds. Use sites that are blocked on this network. One per line.</string>
