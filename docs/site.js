@@ -11,19 +11,19 @@ const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 /* ---------- platforms ---------- */
 const REL = 'https://github.com/arpanz/Splitwire/releases/latest/download/';
 const PLAT = {
-  macos:   { name: 'macOS',   file: 'Splitwire-macos.zip',       size: 888249,   label: 'Download for macOS',
+  macos:   { name: 'macOS',   file: 'Splitwire-macos.zip',       size: 2194292,  label: 'Download for macOS',
     extra: '<p>Skip the "can\'t be opened" step next time: install from Terminal instead.</p><div class="cmd"><code class="mono">curl -fsSL https://raw.githubusercontent.com/arpanz/Splitwire/main/install.sh | bash</code><button class="copy" type="button" data-copy="curl -fsSL https://raw.githubusercontent.com/arpanz/Splitwire/main/install.sh | bash" aria-label="Copy command"><span>Copy</span></button></div>',
     next: ['Unzip and move <b>Splitwire.app</b> to Applications, then open it.',
            "If macOS says it can't be opened: <b>System Settings → Privacy &amp; Security → Open Anyway</b>.",
            'Click the shield in the menu bar. No WARP yet? Click <b>Get Cloudflare WARP</b>, then accept its terms in WARP\'s app.',
            'Turn <b>WARP</b> on and wait for <b>WARP is on</b>. On a network that blocks WARP this can take up to 7 minutes.'] },
-  windows: { name: 'Windows', file: 'Splitwire-windows-x64.zip', size: 2539024,  label: 'Download for Windows', note: 'preview',
-    extra: '<p>Windows is a preview: CI tests every build, but it hasn\'t been tried on a real filtered network yet.</p>',
+  windows: { name: 'Windows', file: 'Splitwire-windows-x64.zip', size: 3102644,  label: 'Download for Windows', note: 'less tested',
+    extra: '<p>Windows has connected on a real filtered network (a campus Wi-Fi), but it has had less testing than macOS.</p>',
     next: ['<b>Extract the whole zip</b> and run <b>Splitwire.exe</b>. <b>Start here.png</b> shows every step in pictures.',
            'SmartScreen? Click <b>More info → Run anyway</b>.',
            'Click the shield in the tray. No WARP yet? Click <b>Get Cloudflare WARP</b>, then accept its terms in WARP\'s app.',
            'Turn <b>WARP</b> on and wait for <b>WARP is on</b>. On a network that blocks WARP this can take up to 7 minutes.'] },
-  android: { name: 'Android', file: 'Splitwire-android.apk',     size: 12915648, label: 'Download for Android',
+  android: { name: 'Android', file: 'Splitwire-android.apk',     size: 13065041, label: 'Download for Android',
     next: ['Open <b>Splitwire-android.apk</b>. If asked, allow your browser to install apps.',
            'Open Splitwire, tap <b>Agree and turn on</b>, then <b>OK</b>.',
            "That's it. No WARP app needed."] },

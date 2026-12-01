@@ -317,7 +317,7 @@ mark.marker { color: var(--ink); background: linear-gradient(transparent 58%, rg
 .shot-row img:nth-child(2) { animation-delay: .06s; } .shot-row img:nth-child(3) { animation-delay: .12s; } .shot-row img:nth-child(4) { animation-delay: .18s; }
 .shot-row.is-phone img { border-radius: 28px; }
 .shot-row img { object-fit: contain; }
-.shot-row img[width="358"] { height: auto; max-height: 384px; max-width: 100%; }
+.shot-row img[width="360"] { height: auto; max-height: 387px; max-width: 100%; }
 @keyframes shot { from { opacity: 0; transform: translateY(14px) scale(.98); } }
 
 /* is it for you */

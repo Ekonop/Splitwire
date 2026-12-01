@@ -36,7 +36,7 @@ macOS app, Android APK, Windows zip.</p>
 ## Contents
 
 - [Why it connects when the WARP app doesn't](#why-it-connects-when-the-warp-app-doesnt)
-- [If setup is blocked: use mobile data once](#if-setup-is-blocked-use-mobile-data-once)
+- [If setup is blocked: use a hotspot or mobile data once](#if-setup-is-blocked-use-a-hotspot-or-mobile-data-once)
 - [Is this for you?](#is-this-for-you)
 - [Features](#features)
 - [Screenshots](#screenshots)
@@ -73,12 +73,19 @@ can't block them without breaking a large part of the web. Splitwire uses that:
 1. **It tries other endpoints.** It works through a list of candidate `IP:port` pairs
    (`188.114.97.1:854` and `188.114.98.1:500` first) and keeps the first one that completes a
    WireGuard handshake.
-2. **It uses WireGuard, not MASQUE.** Newer WARP versions prefer MASQUE, which did not connect on
-   the network this was built on. Splitwire switches the tunnel to WireGuard.
+2. **It uses WireGuard, not MASQUE, and gets WARP a WireGuard key.** Newer WARP versions prefer
+   MASQUE, which did not connect on the network this was built on, so Splitwire switches the
+   tunnel to WireGuard. On macOS and Windows that isn't always enough: a WARP registered since
+   MASQUE became the default holds a P-256 key that only MASQUE uses, and with it WARP dials
+   MASQUE whatever the protocol setting says. Splitwire gets it a WireGuard key
+   (`warp-cli tunnel rotate-keys` with the protocol on WireGuard). That needs Cloudflare's API,
+   which such networks often block too, so Splitwire does it the first time WARP connects on a
+   network that reaches Cloudflare. If that never happened, it's a one-time trip to a phone's
+   hotspot (see [below](#if-setup-is-blocked-use-a-hotspot-or-mobile-data-once)).
 3. **It saves what worked.** The endpoint is stored (on macOS and Windows, in WARP's own settings
    via `warp-cli tunnel endpoint set`), so next time WARP connects straight away.
 4. **On Android it also registers itself**, and works around a blocked registration API (see
-   [below](#if-setup-is-blocked-use-mobile-data-once)). It also adds the 3 "reserved" bytes
+   [below](#if-setup-is-blocked-use-a-hotspot-or-mobile-data-once)). It also adds the 3 "reserved" bytes
    Cloudflare expects in every WireGuard packet, which stock WireGuard apps leave out (see
    [Android](#android)).
 
@@ -91,7 +98,7 @@ network, and the health check shows you whether it works on yours.
 
 ---
 
-## If setup is blocked: use mobile data once
+## If setup is blocked: use a hotspot or mobile data once
 
 <p align="center">
   <picture>
@@ -100,25 +107,40 @@ network, and the health check shows you whether it works on yours.
   </picture>
 </p>
 
-WARP needs a **one-time setup**: a free WARP device is registered with Cloudflare. Some networks
-block that too. **The setup only has to get through once.** After that, WARP works on the
-blocked Wi-Fi as well, because the tunnel uses other addresses (see above).
+WARP needs a **one-time setup** that has to reach Cloudflare: a free WARP device is registered
+with Cloudflare's API, and on macOS and Windows WARP also needs a WireGuard key (see
+[above](#why-it-connects-when-the-warp-app-doesnt)). Some networks block that too. **The setup
+only has to get through once.** After that, WARP works on the blocked Wi-Fi as well, because the
+tunnel uses other addresses (see above).
 
 - **Android:** Splitwire tries hard on its own first. It tries every address of Cloudflare's
   registration API plus other Cloudflare addresses that also serve it, and sends its TLS hello
   in two pieces so a filter can't read the name. If setup still fails, the app shows
   **Set up over mobile data**: one tap does the setup over mobile data while Wi-Fi stays on. No
-  mobile data? Connect to a phone's hotspot or any other Wi-Fi for a moment and tap **Try Again**.
+  mobile data? Connect to a phone's hotspot or any other Wi-Fi for a moment and tap **Try again**.
 
   <p>
-    <img src="docs/screenshots/android-blocked-light.png" width="230" alt="Android: This network blocks WARP's setup, with a Set up over mobile data button">
+    <img src="docs/screenshots/android-blocked-light.png" width="230" alt="Android: One-time setup: use mobile data, with a Set up over mobile data button">
     <img src="docs/screenshots/android-blocked-dark.png" width="230" alt="The same screen in dark mode">
   </p>
 
-- **Mac and Windows:** the WARP app does its own setup when you first open it and accept its
-  terms. If it can't finish on your network (or Cloudflare's download is blocked too), **turn on
-  your phone's hotspot, connect the computer to it, install and open WARP and accept**, then
-  switch back to the usual Wi-Fi and use Splitwire as normal.
+- **Mac and Windows:** the WARP app registers itself when you first open it and accept its terms.
+  Splitwire then gets it a WireGuard key by itself the first time WARP connects on a network that
+  reaches Cloudflare: the panel shows *Finishing WARP's setup…* for up to a minute, and WARP may
+  turn off and on. Usually that's all. If the key is still missing on a network that blocks this
+  step, the panel shows **One-time setup: use your phone's hotspot**:
+
+  1. Turn on your phone's hotspot and connect the computer to it.
+  2. Click **Turn WARP on** and wait for **Done. WARP is set up.** (a few seconds).
+  3. Go back to your usual Wi-Fi. WARP turns on by itself in a minute or two: Splitwire searches
+     for an address that gets through, as described in [Cloudflare WARP](#cloudflare-warp).
+
+  If Cloudflare's download or WARP's own setup is blocked too, do those on the hotspot as well:
+  install WARP, accept its terms and turn WARP on in Splitwire before going back.
+
+  <p>
+    <img src="docs/screenshots/mac-hotspot-light.png" width="230" alt="macOS: One-time setup: use your phone's hotspot, with three numbered steps and a Turn WARP on button">
+  </p>
 
 ---
 
@@ -149,9 +171,12 @@ curl -sk -o /dev/null -w '%{http_code}\n' --resolve www.example.com:443:$IP http
 
 ## Features
 
-- **WARP first.** One switch connects Cloudflare WARP. If the saved endpoint doesn't connect
-  within 14 seconds, Splitwire searches for one that does. **Find a working endpoint** searches on
-  demand.
+- **WARP first.** One switch connects Cloudflare WARP. If it doesn't connect within 18 seconds,
+  Splitwire searches for an address that does, and the panel shows how far it is ("Trying other
+  addresses: 3 of 16"). On a network that blocks WARP that can take up to about 7 minutes, the
+  first time.
+- **Plain words when something needs doing.** The WARP card says what's wrong and what to do, in
+  numbered steps and a button to act. The technical detail is under *What does this mean?*.
 - **The bypass second** (macOS, Windows). ByeDPI reshapes the first packet of each HTTPS
   connection so the firewall can't read the site name. It has its own switch and works without
   WARP installed.
@@ -161,18 +186,19 @@ curl -sk -o /dev/null -w '%{http_code}\n' --resolve www.example.com:443:$IP http
 - **The icon shows the state at a glance:** filled when WARP (or the bypass) is on and sites open,
   an outline when off or connecting, a dot when sites are blocked or something failed.
 - **Health check every 90 s** (and after wake), only through whatever is on. Each test site is
-  marked open, blocked (reset or no answer) or unreachable (IP block), with the reason. It never
-  probes blocked sites directly: on a real filtered network, that made the filter block those
-  servers for a while.
+  marked Open or Blocked; hover over a site for the reason (connection cut, no answer, name not
+  found, couldn't connect). It never probes blocked sites directly: on a real filtered network,
+  that made the filter block those servers for a while.
 - **No residue.** Turning off or quitting puts your network settings back exactly as they were.
   The bypass's proxy setting **fails open**: if ByeDPI or the app dies, your computer goes direct.
   After a crash, settings are restored at the next launch.
-- **Route everything, or only listed domains** through the bypass. 45 game, mod and chat domains
-  are included.
+- **Bypass all websites, or only your chosen sites.** 45 game, mod and chat domains are included.
 - **Safe flag editing.** New ByeDPI flags are test-run first. Flags that would expose the proxy to
   the network (`-i`, `-p`, `-D`…) are refused.
+- **Picture guides.** **Help** (in the panel and the right-click menu) opens a one-page guide to
+  every step, in pictures. It ships with the app, so it works offline.
 - **Open at Login**, single instance, and a plain-text log.
-- macOS: universal app (Apple Silicon and Intel), about 1 MB, macOS 14 or later.
+- macOS: universal app (Apple Silicon and Intel), about a 2 MB download, macOS 14 or later.
 
 ---
 
@@ -187,7 +213,7 @@ collapse to a summary.
   <img src="docs/screenshots/mac-bypass-light.png" width="260" alt="macOS, WARP not installed, bypass on, light">
 </p>
 
-**Windows** (preview; tray panel, from CI's demo mode).
+**Windows** (tray panel).
 
 <p>
   <img src="docs/screenshots/windows-panel-light.png" width="300" alt="Windows tray panel: WARP off, bypass on, 3 of 6 test sites open">
@@ -221,8 +247,16 @@ shortcut and excluded apps.
    Skipped it? Click **Get Cloudflare WARP** in Splitwire's panel later, or get it from
    [one.one.one.one](https://one.one.one.one/). (Skip WARP if you only want the bypass. If the
    download or WARP's setup is blocked on your network, do this step on your phone's hotspot:
-   [why](#if-setup-is-blocked-use-mobile-data-once).)
-3. Click the shield in the menu bar and turn **WARP** on.
+   [why](#if-setup-is-blocked-use-a-hotspot-or-mobile-data-once).)
+3. Click the shield in the menu bar, turn **WARP** on and wait for **WARP is on**. On a network
+   that blocks WARP this can take up to about 7 minutes the first time; the panel shows how far it
+   is, and you can close it meanwhile.
+4. Only if Splitwire says **One-time setup: use your phone's hotspot**: connect to the hotspot,
+   click **Turn WARP on**, wait for **Done. WARP is set up.**, then go back to your usual Wi-Fi.
+   WARP turns on by itself.
+
+Lost? **Help** in the panel opens a picture guide to every step (`Start here (Mac).png`, inside
+the app).
 
 ### On Windows
 
@@ -238,8 +272,16 @@ shortcut and excluded apps.
    accept its terms. Skipped it? Click **Get Cloudflare WARP** in Splitwire's panel later, or get
    it from [one.one.one.one](https://one.one.one.one/). (Skip WARP if you only want the bypass.
    If the download or WARP's setup is blocked on your network, do this step on your phone's
-   hotspot: [why](#if-setup-is-blocked-use-mobile-data-once).)
-3. Click the shield in the taskbar tray (under **^** if hidden) and turn **WARP** on.
+   hotspot: [why](#if-setup-is-blocked-use-a-hotspot-or-mobile-data-once).)
+3. Click the shield in the taskbar tray (under **^** if hidden), turn **WARP** on and wait for
+   **WARP is on**. On a network that blocks WARP this can take up to about 7 minutes the first
+   time; the panel shows how far it is, and **Stop** gives up.
+4. Only if Splitwire says **One-time setup: use your phone's hotspot**: connect to the hotspot,
+   click **Turn WARP on**, wait for **Done. WARP is set up.**, then go back to your usual Wi-Fi.
+   WARP turns on by itself.
+
+Lost? `Start here.png` in the install folder shows every step in pictures; **Help** in the panel
+opens it.
 
 ### On Android
 
@@ -262,10 +304,11 @@ with a paid Apple or Microsoft certificate, so a downloaded copy gets a warning 
 
 - **macOS** (`Splitwire-macos.zip`): unzip, move **Splitwire.app** to Applications and open it.
   When macOS says it can't be opened, click **Done**, then go to *System Settings → Privacy &
-  Security*, scroll down and click **Open Anyway**.
+  Security*, scroll down and click **Open Anyway**. `Start here (Mac).png` next to the app shows
+  these steps in pictures.
 - **Windows** (`Splitwire-windows-x64.zip`): extract the whole zip to a folder and run
   `Splitwire.exe`. If SmartScreen says "Windows protected your PC", click **More info → Run
-  anyway**.
+  anyway**. `Start here.png` in the zip shows every step in pictures.
 
 The installers above avoid these warnings: files they download aren't marked as coming from the
 internet. `SHA256SUMS.txt` in the release lists each file's checksum.
@@ -293,15 +336,17 @@ Windows and Android, see their sections below.
 ## Windows
 
 A Windows port lives in [`windows/`](windows): the same design, with a tray icon, a panel and
-a Settings window. It is a **preview**. CI builds it and runs a self-test on a Windows machine
-on every change, but it hasn't been tried on a real filtered network yet.
+a Settings window. CI builds it and runs a self-test on a Windows machine on every change. It has
+connected WARP through Splitwire on a real filtered network (a campus Wi-Fi), but it has had less
+testing than the macOS app.
 
 **Install:** see [Install](#on-windows) (one PowerShell line, no admin rights). It installs to
 `%LOCALAPPDATA%\Programs\Splitwire` and adds Splitwire to the Start menu. Needs Windows 10 (1803
 or later) or 11, x64, with the WebView2 runtime (built into Windows 11 and current Windows 10).
 
-The release zip holds `Splitwire.exe`, `ciadpi.exe` (keep them together), both licences and
-`README-Windows.txt`. Newer builds are on the latest run of the
+The release zip holds `Splitwire.exe`, `ciadpi.exe` (keep them together), both licences,
+`README-Windows.txt` and `Start here.png` (the picture guide that **Help** opens).
+Newer builds are on the latest run of the
 [Windows workflow](https://github.com/arpanz/Splitwire/actions/workflows/windows.yml) (artifact
 `Splitwire-windows-x64`, needs a GitHub sign-in). Builds from `main` carry a provenance
 attestation:
@@ -319,6 +364,8 @@ gh attestation verify Splitwire-windows-x64.zip -R arpanz/Splitwire
 | Restoring | Saved before any change; put back on Turn Off, Quit, ByeDPI exiting, logout, next launch after a crash | Same, including sign-out and shutdown. ciadpi dies with the app (Job Object) |
 | Open at Login | Login Items | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `Splitwire` |
 | Cloudflare WARP | `warp-cli` | Same, `warp-cli.exe` from the WARP client |
+| While Splitwire connects WARP | The switch is locked until it's done | The switch is locked; **Stop** (or *Stop connecting* in the tray menu) gives up |
+| Picture guide (**Help**) | `Start here (Mac).png` inside the app | `Start here.png` next to `Splitwire.exe` |
 | Settings | `defaults` domain `io.github.arpanz.splitwire` | `%APPDATA%\Splitwire\` (`settings.json`, and `owned.json` while your old settings are saved) |
 | Log | `~/Library/Logs/Splitwire.log` | `%LOCALAPPDATA%\Splitwire\Splitwire.log` |
 
@@ -344,7 +391,7 @@ others failed.
   WARP covers everything.
 - **VPN and dial-up connections** have their own proxy settings in Windows, and a VPN that carries
   all traffic takes precedence. The panel says when a VPN is active.
-- **Untested on real blocked networks** on Windows so far.
+- **Less tested than macOS** on real filtered networks.
 
 To undo everything by hand, see `README-Windows.txt` in the zip.
 
@@ -386,8 +433,10 @@ Android 10 or later.
   name. If all of that fails, **Set up over mobile data** registers over the phone's mobile data
   while Wi-Fi stays connected.
 - **One switch** after that, plus the shortcuts below.
-- **Find a working endpoint** tries WARP endpoints (addresses and ports) until one answers,
-  then keeps it. `188.114.97.1:854` is tried first.
+- **Try other addresses** pings many WARP endpoints (addresses and ports) at once with WireGuard
+  handshakes, tries a tunnel through the fastest few that answered, then the rest one by one
+  (8 s each), and keeps the first that connects. **Test addresses** only pings: it lists the
+  addresses that answer, fastest first; tap one to use it.
 - **Test sites** are checked through WARP every 90 seconds while it's on.
 - **Excluded apps** (Settings) skip the VPN, for example banking apps.
 - **Shortcuts:** a Quick Settings tile (Settings → Shortcuts → Add, Android 13+), a pinned
@@ -418,28 +467,31 @@ backup:**
 
 | Part | What it does |
 |---|---|
-| **WARP** (top card, ⌘T) | Cloudflare WARP's state, endpoint and the main switch: on connects WARP (with the saved endpoint, or searching for one), off disconnects it. **Find a working endpoint** searches on demand. Without the WARP client, **Get Cloudflare WARP** downloads Cloudflare's installer, checks it is signed by Cloudflare, and opens it (if the download fails, it opens WARP's page instead). See [Cloudflare WARP](#cloudflare-warp) |
+| **WARP** (top card, ⌘T) | Cloudflare WARP's state and the main switch: on connects WARP (with the saved endpoint, or searching for one), off disconnects it. While Splitwire works on WARP the switch is locked and the card shows what it's doing ("Trying other addresses: 3 of 16. Up to 6 minutes left."). If WARP sits at *Connecting* on its own, the card offers **Try other addresses**. Without the WARP client, **Get Cloudflare WARP** downloads Cloudflare's installer, checks it is signed by Cloudflare, and opens it (if the download fails, it says to try on a phone's hotspot). See [Cloudflare WARP](#cloudflare-warp) |
 | **Bypass** (⌘B) | The ByeDPI bypass and its own switch: starts ByeDPI and points macOS at it, or puts everything back |
-| **Test sites** | Collapsed to a summary ("5 / 6 open"); click to see each site: open, blocked (with the reason) or unreachable, and when they were last checked. They're checked through the bypass when it's on, otherwise through WARP. ↻ (⌘R) checks now |
+| **Test sites** | Collapsed to a summary ("5 of 6 open"); click to see each site, Open or Blocked (hover over it for the reason), and when they were last checked. They're checked through the bypass when it's on, otherwise through WARP. ↻ (⌘R) checks now |
+| **Help** | Opens the picture guide, `Start here (Mac).png` from inside the app, in your image viewer |
 | **Settings…** (⌘,) | Opens the Settings window (below) |
 | **Log** | Opens `~/Library/Logs/Splitwire.log` |
 | **Quit** (⌘Q) | Quits and restores your proxy settings |
 
-If something goes wrong, the panel says what, with **Try Again**. Right-click the shield for a
-short menu with Turn WARP On/Off, Turn Bypass On/Off, Check Now, Settings and Quit. The menu bar
-shield shows WARP's state first, then the bypass's.
+If something goes wrong, the card says what in plain words, with numbered steps and a button
+(**Try again**, **Open WARP**, **Turn WARP on**…). The technical detail, such as `warp-cli`'s own
+message, is under *What does this mean?*. Right-click the shield for a short menu: Turn WARP
+on/off, Turn the bypass on/off, Check test sites now, Help, Settings… and Quit Splitwire. The menu
+bar shield shows WARP's state first, then the bypass's.
 
-"Check now" never probes sites directly as well. On a real filtered network, sending a blocked
-site's name in the clear made the filter block that server for a while, which broke the bypass
-for it too.
+Checking (↻ or "Check test sites now") never probes sites directly as well. On a real filtered
+network, sending a blocked site's name in the clear made the filter block that server for a
+while, which broke the bypass for it too.
 
 **Settings** has three tabs:
 
 | Tab | What's there |
 |---|---|
-| **General** | **Open at Login** (if the bypass was on when you quit, it turns back on). **Route through ByeDPI**: all web traffic (default) or only the listed domains. **ByeDPI flags**: empty = default; new flags are test-run and rejected with ByeDPI's own error if they don't work |
+| **General** | **Open at Login** (if the bypass was on when you quit, it turns back on; WARP keeps its own on/off state). **Bypass for**: All websites (default) or Only your chosen sites. Under **Advanced**: **ByeDPI flags** (empty = default; new flags are test-run and rejected with ByeDPI's own error if they don't work), and the **Saved WARP address**, the endpoint Splitwire saved in WARP's settings, if any |
 | **Test Sites** | The sites checked every 90 s. Use ones that are blocked on your network |
-| **Routed Domains** | The list used by "only listed domains". Subdomains included |
+| **Sites for the bypass** | The list used by "Only your chosen sites". Subdomains included |
 
 The text boxes don't do smart dashes or quotes, so `--tlsrec` stays `--tlsrec`.
 
@@ -464,20 +516,59 @@ blocked, and WARP connected over WireGuard when forced to `188.114.97.1:854` or
 `188.114.98.1:500`. MASQUE did not connect there.
 
 - **Turning WARP on** connects as WARP is set up (the saved endpoint override, or WARP's own
-  addresses). If that doesn't connect within 14 s, it searches. On an open network WARP never
-  gets an override. If `warp-cli` refuses to connect (for example WARP was never set up), the
-  panel shows WARP's own message instead of searching.
-- **Find a working endpoint** sets WireGuard and tries up to 16 candidate `IP:port` pairs with
-  `warp-cli tunnel endpoint set`, keeping the first that connects. The override lives in WARP's
-  own settings, so the WARP app's switch works too afterwards. If none connects, it removes the
-  override and tells you.
+  addresses). If that doesn't connect within 18 s, it searches. On an open network WARP never
+  gets an endpoint override. If `warp-cli` refuses to connect (for example WARP's terms were never
+  accepted), the panel says so (**Finish WARP's setup first**, or **WARP didn't turn on**) instead
+  of searching, with WARP's own words under *What does this mean?*.
+- **The search** sets WireGuard and tries up to 16 candidate `IP:port` pairs with
+  `warp-cli tunnel endpoint set`, waiting 18 s on each (plus a few seconds of setup) and keeping
+  the first that connects. The panel shows "Trying other addresses: *i* of *n*. Up to *N* minutes
+  left." With the first try, that's up to about 7 minutes on a network that blocks WARP. The
+  override lives in WARP's own settings, so the WARP app's switch works too afterwards. If none
+  connects, or you click **Stop** (Windows: the panel or the tray menu), it puts back the override
+  it started with (an address that worked before may just have been slow this time), or removes
+  it if there was none, and tells you. **Try other addresses**, on the card shown while WARP sits
+  at *Connecting* on its own, runs the search by itself. Each try's time is in the log. On Windows
+  the search also stops early if WARP's own log shows it dialing MASQUE on two tries in a row
+  although it's set to WireGuard; the panel then says **Cloudflare WARP needs an update**.
 - **Turning WARP off** disconnects it. The endpoint override stays in WARP's settings (it only
   affects WARP itself, never your normal connection).
 
-To undo the override:
+**The WireGuard key.** A WARP registered since MASQUE became Cloudflare's default (late 2025)
+holds an ECDSA P-256 key, which only MASQUE uses: set to WireGuard, it still dials MASQUE, so on
+a network that only lets WireGuard through no endpoint helps. Splitwire reads the key from
+`warp-cli registration show`. Where it's a P-256 key, before a search, when turning WARP on while
+it's already set to WireGuard, and at setup (below), it sets the protocol to WireGuard and runs
+`warp-cli tunnel rotate-keys`. A WARP still on MASQUE is otherwise left as it is. Re-keying needs
+Cloudflare's API.
+
+- **At setup, by itself.** The first time Splitwire sees WARP connected (by its switch or WARP's
+  own) on a free account still on Cloudflare's default protocol, Cloudflare is reachable, so it
+  gets the key then (*Finishing WARP's setup…*) and reconnects. At most 3 tries per registration.
+  MASQUE you chose yourself with `warp-cli`, or a profile that refuses WireGuard (Zero Trust), is
+  left alone.
+  The protocol stays WireGuard afterwards: back on MASQUE, WARP swaps in a P-256 key by itself.
+- **If WireGuard doesn't connect there** where MASQUE did, Splitwire puts WARP back as it was
+  (`tunnel protocol reset`, `tunnel endpoint reset`, and a new key for MASQUE) and reconnects. It
+  doesn't search, since you didn't ask for anything. The exception is the hotspot step below:
+  then the key is kept and WARP is turned off, ready for the usual Wi-Fi.
+- **If the network blocks the API** and WARP still has a P-256 key, every endpoint would fail the
+  same way, so Splitwire doesn't search. It shows **One-time setup: use your phone's hotspot**
+  instead (and keeps showing it across restarts, until WARP has a WireGuard key, a new
+  registration, or a protocol other than WireGuard). On the hotspot, **Turn WARP on** gets the key
+  and the card says **Done. WARP is set up.**
+- **Back on the usual Wi-Fi**, WARP has no address that gets through saved yet, so Splitwire turns
+  it on by itself: once WARP has been not connected for 30 s (and the network has an IPv4 route),
+  it runs the search, up to 2 times. It stops when you start a WARP action yourself, when WARP
+  stays off because you turned it off elsewhere, an hour after the hotspot step, or when
+  Splitwire quits (this is kept in memory only).
+
+To undo the override, or go back to Cloudflare's default protocol (on a network that blocks
+MASQUE, WARP then won't connect there):
 
 ```sh
 warp-cli tunnel endpoint reset
+warp-cli tunnel protocol reset
 ```
 
 You can leave the Splitwire bypass on while WARP is connected. It just adds nothing.
@@ -549,9 +640,9 @@ app confirms the PAC is still being served:
 
 | Result | Shown as | Meaning |
 |---|---|---|
-| Any HTTP answer | ✓ | Got through |
-| Reset or timeout after the hello | ✗ | Still blocked by name |
-| DNS or TCP failure | – | IP block or no network; splitting can't fix it |
+| Any HTTP answer | Open | Got through |
+| Reset or timeout after the hello | Blocked (tooltip: connection cut, no answer) | Still blocked by name |
+| DNS or TCP failure | Blocked (tooltip: couldn't connect, name not found) | IP block or no network; splitting can't fix it |
 
 Sites are only ever checked through the bypass (or through WARP when only WARP is on), never
 directly. Sending a blocked site's name in the clear can make the filter block that server for a
@@ -565,7 +656,7 @@ while.
 `store.steampowered.com`, `steamcommunity.com`, `epicgames.com`, `gog.com`, `discord.com`,
 `www.reddit.com`.
 
-**Routed domains** (used only when routing is set to *only listed domains*, editable in Settings; subdomains included):
+**Sites for the bypass** (used only when **Bypass for** is set to *Only your chosen sites*, editable in Settings; subdomains included):
 
 | Group | Domains |
 |---|---|
@@ -576,8 +667,9 @@ while.
 | Mods | nexusmods.com, moddb.com |
 | Chat and communities | discord.com, discord.gg, discordapp.com, discordapp.net, discord.media, reddit.com, redd.it, redditmedia.com, redditstatic.com, telegram.org, t.me, twitch.tv, ttvnw.net |
 
-With routing set to *all web traffic* (the default), **all** web traffic goes through ByeDPI, so
-unlisted blocked sites work too. Turn it on if you'd rather leave everything else untouched.
+With **Bypass for** set to *All websites* (the default), **all** web traffic goes through ByeDPI,
+so unlisted blocked sites work too. Choose *Only your chosen sites* if you'd rather leave
+everything else untouched.
 
 ---
 
@@ -649,9 +741,10 @@ you what works on yours.
 
 ## Troubleshooting
 
-**A site still won't load.** Open the panel and check its line. ✗ means splitting didn't fool the
-firewall this time: try **Check Now** again in a minute, try other [flags](#flags), or connect
-[WARP](#cloudflare-warp). – means an IP block.
+**A site still won't load.** Open the panel and hover over its line. "Connection cut" or "no
+answer" means splitting didn't fool the firewall this time: check again (↻, ⌘R) in a minute, try
+other [flags](#flags), or connect [WARP](#cloudflare-warp). "Couldn't connect" or "name not found"
+means an IP or DNS block.
 
 **Nothing loads at all.** This shouldn't happen, but to reset everything by hand:
 
@@ -666,8 +759,32 @@ pkill -9 -x ciadpi
 `ProxyAutoConfigEnable : 1`. In Firefox, set *Settings → Network Settings → Use system proxy
 settings*.
 
-**WARP: "could not connect".** Every candidate endpoint is blocked on this network. See the log
-for the list tried. You can try others by hand: `warp-cli tunnel endpoint set IP:PORT`.
+**WARP takes minutes to connect.** Normal the first time on a network that blocks WARP: the
+first try waits 18 s on the saved address (or WARP's own), then the search tries up to 16
+addresses, 18 s each plus a few seconds of setup, up to about 7 minutes in all. The panel shows
+"Trying other addresses: *i* of *n*" and the time left; you can close it meanwhile. Once an
+address works it's saved, and next time WARP connects straight away. A fresh WARP may also show
+*Finishing WARP's setup…* for up to a minute the first time it connects (see
+[Cloudflare WARP](#cloudflare-warp)).
+
+**WARP: "One-time setup: use your phone's hotspot".** WARP still has a key only MASQUE can use,
+and this network blocks the Cloudflare API call that gets it a WireGuard one. Connect to your
+phone's hotspot, click **Turn WARP on**, wait for **Done. WARP is set up.**, then go back to the
+usual Wi-Fi; WARP turns on by itself in a minute or two. Already on the hotspot and it keeps
+failing? Some mobile networks block this step too (the card says so from the third failed try): use
+another network for it, like a friend's hotspot or home Wi-Fi. *What does this mean?* on the card
+shows `warp-cli`'s own reason.
+
+**WARP: "WARP couldn't get through on this network".** None of the candidate endpoints connected.
+On some networks it works on the 2nd or 3rd try, so click **Try again**; after three in a row the
+card suggests the bypass or another network first. The log lists each address tried and how long
+each try took. You can try others by hand: `warp-cli tunnel endpoint set IP:PORT`.
+
+**WARP (Windows): "Cloudflare WARP needs an update".** WARP keeps connecting over MASQUE whatever
+Splitwire sets, so other addresses won't help. Update WARP, then click **Try again**; turning WARP
+on once on a phone's hotspot may also help.
+
+**Not sure what to do next?** **Help** in the panel opens the picture guide.
 
 **Open at Login asks for approval.** Allow Splitwire in *System Settings → General → Login
 Items*. After rebuilding, check the tick again: the new build has a new signature.
@@ -680,8 +797,10 @@ Items*. After rebuilding, check the tick again: the new build has a new signatur
 
 - ciadpi and the PAC server listen on `127.0.0.1` only.
 - The only network requests Splitwire makes itself are the HTTPS health checks to your test sites
-  (every 90 s, through the bypass or WARP, never directly) and `warp-cli` calls for WARP. On
-  Android it also registers a device with Cloudflare's client API.
+  (every 90 s, through the bypass or WARP, never directly), `warp-cli` calls for WARP, and the
+  download of Cloudflare's WARP installer when you click **Get Cloudflare WARP** (or say yes in the
+  installer script). On Android it also registers a device with Cloudflare's client API, and asks
+  GitHub once a day for the newest release (Settings → **Check for updates** turns that off).
 - It changes one system setting, the auto-proxy URL of your hardware network services, and puts
   it back.
 - **WARP** sends your traffic through Cloudflare, under
@@ -703,7 +822,8 @@ restores your proxy settings). Then in Terminal:
 rm -rf ~/Applications/Splitwire.app
 defaults delete io.github.arpanz.splitwire
 rm -f ~/Library/Logs/Splitwire.log
-warp-cli tunnel endpoint reset   # only if you used the WARP endpoint search
+warp-cli tunnel endpoint reset   # only if Splitwire saved a WARP address
+warp-cli tunnel protocol reset   # optional: Cloudflare's default protocol again
 ```
 
 **Windows:** Settings → turn off **Open at Login**, then **Quit Splitwire** from the tray menu.
@@ -713,6 +833,9 @@ Then in PowerShell:
 Remove-Item -Recurse "$env:LOCALAPPDATA\Programs\Splitwire", "$env:APPDATA\Splitwire", "$env:LOCALAPPDATA\Splitwire"
 Remove-Item "$([Environment]::GetFolderPath('Programs'))\Splitwire.lnk"
 ```
+
+WARP's own settings are undone the same way as on the Mac (`warp-cli tunnel endpoint reset`, and
+optionally `warp-cli tunnel protocol reset`); `README-Windows.txt` has the full paths.
 
 **Android:** uninstall it like any app (long-press the icon → App info → Uninstall).
 
@@ -726,23 +849,28 @@ Sources/
   Model.swift     settings (UserDefaults) and the observable UI state
   Controller.swift  on/off, restore, health check, WARP jobs; slow work on a serial queue
   Views.swift     SwiftUI panel and Settings panes
+  WarpCard.swift  what the WARP card says in each situation, and its time estimates
   Brand.swift     the Splitwire mark, for the menu bar and the panel
   Snapshot.swift  `Splitwire --snapshot <dir>` renders the UI to PNGs, for development
   Proxy.swift     PAC server (Network framework) and networksetup wrapper
   Support.swift   ciadpi process (SIGKILL, orphan cleanup), probes, log, helpers
-  Warp.swift      warp-cli wrapper and endpoint search
+  Warp.swift      warp-cli wrapper, WireGuard key, endpoint search
 vendor/byedpi     ByeDPI, as a git submodule (pinned)
 build.sh          builds the universal, ad-hoc-signed Splitwire.app
 install.sh        the one-line macOS installer (downloads the latest release)
 install.ps1       the one-line Windows installer (CI runs it against each build)
 Info.plist        menu-bar-only app (LSUIElement)
 brand/            the icon: make_icons.py draws the macOS, Windows and README icons from one mark
+  hotspot-once-*.png  the drawing on the one-time hotspot card (light and dark)
+  guide/          the picture guides as HTML, and the rendered Start here (Mac).png
+  make_guide.sh   renders them to brand/guide/Start here (Mac).png and windows/Start here.png
 windows/          the Windows port, a Cargo workspace
   core/           splitwire-core: proxy settings, ciadpi, PAC server, checks, WARP, controller
   core/src/bin/selftest.rs  splitwire-selftest, the end-to-end check CI runs on Windows
   app/            Splitwire.exe: the Tauri 2 shell (tray icon, panel, Settings window)
   build-ciadpi.sh cross-compiles ciadpi.exe with mingw-w64 into windows/dist/
   README-Windows.txt  the read-me shipped in the zip
+  Start here.png  the picture guide shipped in the zip
 .github/workflows/windows.yml  builds ciadpi.exe, tests, self-tests and packages the zip
 android/          the Android app (Kotlin, Jetpack Compose), WARP only
   app/src/main/java/io/github/arpanz/splitwire/
