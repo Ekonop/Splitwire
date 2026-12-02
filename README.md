@@ -3,7 +3,7 @@
 <h1 align="center">Splitwire</h1>
 
 <p align="center"><b>Cloudflare WARP that connects on networks that block it.</b><br>
-For macOS, Windows and Android.</p>
+For macOS, Windows, Linux and Android.</p>
 
 <p align="center"><a href="https://arpanz.github.io/Splitwire/"><b>Website and live demo</b></a> ·
 <a href="https://github.com/arpanz/Splitwire/releases/latest"><b>Download</b></a></p>
@@ -13,7 +13,7 @@ Many campus, office and some ISP networks block Cloudflare WARP: the WARP app si
 doesn't block, connects through it, and checks every 90 seconds that your test sites actually
 open. (See [why it connects when the WARP app doesn't](#why-it-connects-when-the-warp-app-doesnt).)
 
-On **macOS** and **Windows**, Splitwire drives the official WARP client, and adds a second option
+On **macOS**, **Windows**, and **Linux**, Splitwire drives the official WARP client, and adds a second option
 for when WARP isn't an option: a local [ByeDPI](https://github.com/hufrea/byedpi) bypass for
 sites blocked by **site name (SNI)**. On **Android**, WARP is built in: no WARP app, no account.
 
@@ -232,6 +232,30 @@ shortcut and excluded apps.
 ---
 
 ## Install
+
+### On Linux
+
+Splitwire on Linux provides a headless CLI/daemon (`splitwire-cli`) and a Tauri system-tray app (`splitwire-tray`). WARP and the ByeDPI SNI bypass can be toggled independently or run together. See [LINUX_PORT.md](LINUX_PORT.md) for full details.
+
+1. Install Cloudflare WARP for your distribution (`cloudflare-warp` on Debian/Ubuntu/Fedora, or `cloudflare-warp-bin` on Arch) and enable `warp-svc`:
+
+   ```bash
+   sudo systemctl enable --now warp-svc
+   ```
+
+2. Build and install user-locally from the repository (writes only under `$HOME`):
+
+   ```bash
+   ./linux/install.sh --tray   # omit --tray for headless CLI/daemon only
+   ```
+
+3. Use `splitwire-tray` from your desktop/tray, or drive it from the terminal:
+
+   ```bash
+   splitwire-cli start --mode warp
+   splitwire-cli start --mode bypass
+   splitwire-cli status --json
+   ```
 
 ### On a Mac
 
@@ -864,6 +888,14 @@ brand/            the icon: make_icons.py draws the macOS, Windows and README ic
   hotspot-once-*.png  the drawing on the one-time hotspot card (light and dark)
   guide/          the picture guides as HTML, and the rendered Start here (Mac).png
   make_guide.sh   renders them to brand/guide/Start here (Mac).png and windows/Start here.png
+shared/           Pure logic shared by the Windows and Linux clients (probe, PAC, WARP endpoints)
+linux/            the Linux port, a Cargo workspace
+  core/           splitwire-linux-core: WARP, ByeDPI, PAC, health checks, desktop proxy snapshot/restore, daemon
+  cli/            splitwire-cli: headless CLI and Unix-socket daemon (`$XDG_RUNTIME_DIR/splitwire/daemon.sock`)
+  app/            splitwire-tray: Tauri 2 tray icon, panel, and Settings window
+  install.sh      user-local installer (builds ciadpi, installs binaries and optional systemd --user unit)
+  tests/teardown.sh  SIGTERM / SIGKILL teardown integration test
+.github/workflows/linux.yml    clippy, unit tests, teardown test, and release builds on Ubuntu
 windows/          the Windows port, a Cargo workspace
   core/           splitwire-core: proxy settings, ciadpi, PAC server, checks, WARP, controller
   core/src/bin/selftest.rs  splitwire-selftest, the end-to-end check CI runs on Windows
