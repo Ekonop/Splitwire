@@ -16,10 +16,15 @@ let lastError = null;
 
 const warpOn = (s) => {
   const st = s.state, w = s.warp || {};
-  if (st.mode !== "warp") return false;
-  return st.phase === "on" || st.phase === "starting" || w.connected;
+  if (st.warp_phase === "on" || st.warp_phase === "starting") return true;
+  if ((st.mode === "warp" || st.mode === "both") && (st.phase === "on" || st.phase === "starting")) return true;
+  return !!w.connected;
 };
-const bypassOn = (s) => s.state.mode === "bypass" && (s.state.phase === "on" || s.state.phase === "starting");
+const bypassOn = (s) => {
+  const st = s.state;
+  if (st.bypass_phase === "on" || st.bypass_phase === "starting") return true;
+  return (st.mode === "bypass" || st.mode === "both") && (st.phase === "on" || st.phase === "starting");
+};
 const offline = (s) => !s.daemon_running && !s.ciadpi_running;
 
 function swap(el, text) {
@@ -63,7 +68,7 @@ function detail(rows) {
 function heroView(s) {
   const st = s.state, w = s.warp || {}, err = st.error;
   const code = err && err.code;
-  const starting = st.phase === "starting" && st.mode === "warp";
+  const starting = st.warp_phase === "starting" || (st.phase === "starting" && (st.mode === "warp" || st.mode === "both"));
   if (starting) {
     return {
       orb: "busy", glyph: ICON.cloud,
@@ -72,7 +77,7 @@ function heroView(s) {
       live: true,
     };
   }
-  if (st.phase === "stopping") {
+  if (st.warp_phase === "stopping") {
     return { orb: "busy", glyph: ICON.cloud, head: "Stopping…", sub: "Your network settings are being put back." };
   }
   if (code === "needs_registration") {
@@ -114,7 +119,7 @@ function heroView(s) {
       },
     };
   }
-  if (st.phase === "failed") {
+  if (st.warp_phase === "failed" || (st.phase === "failed" && st.mode === "warp")) {
     return {
       orb: "error", glyph: ICON.cloudSlash,
       head: err ? headlineFor(code) : "WARP didn't connect",
@@ -246,13 +251,15 @@ function renderBypass(s) {
   const st = s.state;
   const on = bypassOn(s);
   const dot = $("bypass-dot");
-  dot.className = "dot" + (on ? " green" : st.phase === "starting" && st.mode === "bypass" ? " pending" : "");
+  const bypassStarting = st.bypass_phase === "starting" || (st.phase === "starting" && st.mode === "bypass");
+  const bypassFailed = st.bypass_phase === "failed" || (st.phase === "failed" && st.mode === "bypass");
+  dot.className = "dot" + (on ? " green" : bypassStarting ? " pending" : "");
   let line = "Opens websites this network blocks by name. Not for apps or games.";
   if (on) {
     line = st.bind
       ? `On for this computer — ${st.bind}, SOCKS ${st.socks_port}${st.pac_url ? ", PAC ready" : ""}.`
       : `On — SOCKS ${st.socks_port}.`;
-  } else if (st.mode === "bypass" && st.phase === "failed") {
+  } else if (bypassFailed) {
     line = st.error ? st.error.message : "The bypass didn't start.";
   }
   swap($("bypass-line"), line);
@@ -260,7 +267,7 @@ function renderBypass(s) {
 
   const banners = $("banners");
   banners.replaceChildren();
-  if (st.mode === "bypass" && st.phase === "failed" && st.error) {
+  if (bypassFailed && st.error) {
     const box = document.createElement("div");
     box.className = "problem";
     box.innerHTML = `<div class="problem-title"></div><div class="problem-body"></div>
@@ -391,7 +398,8 @@ async function act(fn) {
 
 const startWarp = () => act(() => invoke("start", { mode: "warp" }));
 const startBypass = () => act(() => invoke("start", { mode: "bypass" }));
-const stopAll = () => act(() => invoke("stop"));
+const stopWarp = () => act(() => invoke("stop", { mode: "warp" }));
+const stopBypass = () => act(() => invoke("stop", { mode: "bypass" }));
 
 // ---------------------------------------------------------------- wiring
 
@@ -408,15 +416,15 @@ document.addEventListener("click", (e) => {
   else if (name === "copy-socks" && S) navigator.clipboard.writeText(S.state.socks_proxy || "");
 });
 
-$("warp-switch").addEventListener("click", () => (warpOn(S) ? stopAll() : startWarp()));
-$("bypass-switch").addEventListener("click", () => (bypassOn(S) ? stopAll() : startBypass()));
+$("warp-switch").addEventListener("click", () => (warpOn(S) ? stopWarp() : startWarp()));
+$("bypass-switch").addEventListener("click", () => (bypassOn(S) ? stopBypass() : startBypass()));
 $("sites-head").addEventListener("click", () => {
   sitesOpen = !sitesOpen;
   if (S) renderSites(S);
   fitWindow();
 });
 $("refresh").addEventListener("click", () => act(() => invoke("health")));
-$("warp-stop").addEventListener("click", stopAll);
+$("warp-stop").addEventListener("click", stopWarp);
 $("refresh").innerHTML = ICON.refresh;
 $("chevron").innerHTML = ICON.chevron;
 $("orb-glyph").innerHTML = ICON.cloud;

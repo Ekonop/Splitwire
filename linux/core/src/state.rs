@@ -30,8 +30,10 @@ pub struct ApiError {
 #[serde(default)]
 pub struct RuntimeState {
     pub phase: Phase,
-    /// "off" | "warp" | "bypass"
+    /// "off" | "warp" | "bypass" | "both"
     pub mode: String,
+    pub warp_phase: Phase,
+    pub bypass_phase: Phase,
     pub started_at: Option<u64>,
     pub endpoint: Option<String>,
     pub warp_status: String,
@@ -51,11 +53,46 @@ pub struct RuntimeState {
     pub updated_at: u64,
 }
 
+impl RuntimeState {
+    /// Recomputes the aggregate `mode` and `phase` from `warp_phase` and `bypass_phase`.
+    pub fn recompute_overall(&mut self) {
+        let w_active = matches!(self.warp_phase, Phase::On | Phase::Starting | Phase::Stopping);
+        let b_active = matches!(self.bypass_phase, Phase::On | Phase::Starting | Phase::Stopping);
+        self.mode = match (w_active, b_active) {
+            (true, true) => "both".into(),
+            (true, false) => "warp".into(),
+            (false, true) => "bypass".into(),
+            (false, false) => {
+                if self.warp_phase == Phase::Failed {
+                    "warp".into()
+                } else if self.bypass_phase == Phase::Failed {
+                    "bypass".into()
+                } else {
+                    "off".into()
+                }
+            }
+        };
+        self.phase = if self.warp_phase == Phase::Starting || self.bypass_phase == Phase::Starting {
+            Phase::Starting
+        } else if self.warp_phase == Phase::Stopping || self.bypass_phase == Phase::Stopping {
+            Phase::Stopping
+        } else if self.warp_phase == Phase::On || self.bypass_phase == Phase::On {
+            Phase::On
+        } else if self.warp_phase == Phase::Failed || self.bypass_phase == Phase::Failed {
+            Phase::Failed
+        } else {
+            Phase::Off
+        };
+    }
+}
+
 impl Default for RuntimeState {
     fn default() -> Self {
         RuntimeState {
             phase: Phase::Off,
             mode: "off".into(),
+            warp_phase: Phase::Off,
+            bypass_phase: Phase::Off,
             started_at: None,
             endpoint: None,
             warp_status: String::new(),
@@ -146,5 +183,32 @@ mod tests {
             bus.publish("tick", "x", RuntimeState::default());
         }
         assert_eq!(bus.recent().len(), 200);
+    }
+
+    #[test]
+    fn recomputes_overall_mode_and_phase() {
+        let mut s = RuntimeState::default();
+        assert_eq!(s.mode, "off");
+        assert_eq!(s.phase, Phase::Off);
+
+        s.warp_phase = Phase::On;
+        s.recompute_overall();
+        assert_eq!(s.mode, "warp");
+        assert_eq!(s.phase, Phase::On);
+
+        s.bypass_phase = Phase::On;
+        s.recompute_overall();
+        assert_eq!(s.mode, "both");
+        assert_eq!(s.phase, Phase::On);
+
+        s.warp_phase = Phase::Off;
+        s.recompute_overall();
+        assert_eq!(s.mode, "bypass");
+        assert_eq!(s.phase, Phase::On);
+
+        s.bypass_phase = Phase::Off;
+        s.recompute_overall();
+        assert_eq!(s.mode, "off");
+        assert_eq!(s.phase, Phase::Off);
     }
 }
