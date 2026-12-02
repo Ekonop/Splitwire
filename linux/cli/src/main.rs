@@ -184,7 +184,10 @@ fn via_daemon(paths: &LinuxPaths, argv: &[String], json_out: bool) -> Result<(),
     let cmd = argv[0].as_str();
     let req = match cmd {
         "status" => json!({"cmd":"status"}),
-        "stop" => json!({"cmd":"stop"}),
+        "stop" => match flag_value(argv, "--mode") {
+            Some(mode) => json!({"cmd":"stop","mode":mode}),
+            None => json!({"cmd":"stop"}),
+        },
         "health" => json!({"cmd":"health"}),
         "register" => json!({"cmd":"register"}),
         "events" => json!({"cmd":"events"}),

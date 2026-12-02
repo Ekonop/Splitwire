@@ -166,7 +166,7 @@ fn dispatch(req: &Request, engine: &Engine) -> Result<Value, Error> {
             let mode = req.mode.clone().unwrap_or_else(|| "warp".into());
             engine.start(&mode)
         }
-        "stop" => engine.stop(),
+        "stop" => engine.stop_mode(req.mode.as_deref()),
         "health" => Ok(serde_json::to_value(engine.health()?).unwrap_or(Value::Null)),
         "probe" => Ok(engine.probe(req.limit.unwrap_or(16), 1500)),
         "register" => engine.register(),

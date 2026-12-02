@@ -110,8 +110,11 @@ async fn start(state: State<'_, Arc<AppState>>, mode: String) -> Result<Value, S
 }
 
 #[tauri::command]
-async fn stop(state: State<'_, Arc<AppState>>) -> Result<Value, String> {
-    call(&state.paths, json!({"cmd":"stop"}))
+async fn stop(state: State<'_, Arc<AppState>>, mode: Option<String>) -> Result<Value, String> {
+    match mode {
+        Some(m) => call(&state.paths, json!({"cmd":"stop","mode":m})),
+        None => call(&state.paths, json!({"cmd":"stop"})),
+    }
 }
 
 #[tauri::command]

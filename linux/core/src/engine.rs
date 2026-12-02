@@ -210,24 +210,18 @@ impl Engine {
         }
     }
 
-    fn set_failed(&self, err: &Error) {
+    fn set_subsystem_failed(&self, target: &str, err: &Error) {
         let st = self.mutate_state(|s| {
-            s.phase = Phase::Failed;
+            if target == "warp" {
+                s.warp_phase = Phase::Failed;
+            } else {
+                s.bypass_phase = Phase::Failed;
+            }
+            s.recompute_overall();
             s.error = Some(err.api());
         });
         self.save_state();
         self.bus.publish("failed", err.to_string(), st);
-    }
-
-    fn set_phase(&self, phase: Phase, message: &str) {
-        let st = self.mutate_state(|s| {
-            s.phase = phase;
-            if phase != Phase::Failed {
-                s.error = None;
-            }
-        });
-        self.save_state();
-        self.bus.publish("phase", message, st);
     }
 
     fn save_settings(&self, s: &Settings) -> Result<()> {
@@ -262,54 +256,81 @@ impl Engine {
     }
 
     pub fn start(&self, mode: &str) -> Result<Value> {
-        if mode != "warp" && mode != "bypass" {
+        if mode != "warp" && mode != "bypass" && mode != "both" {
             return Err(Error::new(
                 codes::INVALID_SETTING,
-                "mode must be \"warp\" or \"bypass\"",
+                "mode must be \"warp\", \"bypass\", or \"both\"",
             ));
         }
         let _lifecycle = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
         self.cancel.store(false, Ordering::SeqCst);
-        let st = self.state();
-        if matches!(st.phase, Phase::On | Phase::Starting) {
-            // Restart is the documented behaviour (mode switch = stop + start).
-            self.stop_locked()?;
-        }
         let settings = self.settings();
         settings
             .validate()
             .map_err(|e| Error::new(codes::INVALID_SETTING, e))?;
-        self.mutate_state(|s| {
-            s.phase = Phase::Starting;
-            s.mode = mode.to_string();
-            s.error = None;
-            s.health = None;
-            s.warp_full_tunnel = false;
-        });
-        self.publish("phase", format!("starting {mode}"));
 
-        let result = if mode == "warp" {
-            self.start_warp(&settings)
-        } else {
-            self.start_bypass(&settings)
-        };
-        match result {
-            Ok(()) => {
-                let st = self.mutate_state(|s| {
-                    s.phase = Phase::On;
+        let want_warp = mode == "warp" || mode == "both";
+        let want_bypass = mode == "bypass" || mode == "both";
+
+        if want_warp {
+            let st = self.state();
+            if matches!(st.warp_phase, Phase::On | Phase::Starting) {
+                self.stop_warp_locked();
+            }
+            self.mutate_state(|s| {
+                s.warp_phase = Phase::Starting;
+                s.recompute_overall();
+                s.error = None;
+                s.health = None;
+                s.warp_full_tunnel = false;
+            });
+            self.publish("phase", "starting warp");
+            if let Err(e) = self.start_warp(&settings) {
+                self.cleanup_warp();
+                self.set_subsystem_failed("warp", &e);
+                return Err(e);
+            }
+            let st = self.mutate_state(|s| {
+                s.warp_phase = Phase::On;
+                s.recompute_overall();
+                if s.started_at.is_none() {
                     s.started_at = Some(crate::now());
-                });
-                self.save_state();
-                self.bus.publish("phase", format!("on ({mode})"), st);
-                self.start_health();
-                Ok(self.status())
-            }
-            Err(e) => {
-                self.cleanup();
-                self.set_failed(&e);
-                Err(e)
-            }
+                }
+            });
+            self.save_state();
+            self.bus.publish("phase", "on (warp)", st);
         }
+
+        if want_bypass {
+            let st = self.state();
+            if matches!(st.bypass_phase, Phase::On | Phase::Starting) || st.ciadpi_pid.is_some() {
+                self.stop_bypass_locked();
+            }
+            self.mutate_state(|s| {
+                s.bypass_phase = Phase::Starting;
+                s.recompute_overall();
+                s.error = None;
+                s.health = None;
+            });
+            self.publish("phase", "starting bypass");
+            if let Err(e) = self.start_bypass(&settings) {
+                self.cleanup_bypass();
+                self.set_subsystem_failed("bypass", &e);
+                return Err(e);
+            }
+            let st = self.mutate_state(|s| {
+                s.bypass_phase = Phase::On;
+                s.recompute_overall();
+                if s.started_at.is_none() {
+                    s.started_at = Some(crate::now());
+                }
+            });
+            self.save_state();
+            self.bus.publish("phase", "on (bypass)", st);
+        }
+
+        self.start_health();
+        Ok(self.status())
     }
 
     fn start_warp(&self, settings: &Settings) -> Result<()> {
@@ -599,101 +620,133 @@ impl Engine {
 
     /// Idempotent, and safe on a cold start: it only relies on files on disk.
     pub fn stop(&self) -> Result<Value> {
-        // Wake an in-flight endpoint hunt first, then wait for it to release the lifecycle lock.
-        self.cancel.store(true, Ordering::SeqCst);
-        let _lifecycle = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
-        self.stop_locked()
+        self.stop_mode(None)
     }
 
-    fn stop_locked(&self) -> Result<Value> {
-        self.set_phase(Phase::Stopping, "stopping");
-        let st = self.state();
-        let settings = self.settings();
+    /// Stops a single subsystem (`"warp"` or `"bypass"`) or everything when `mode` is `None` / `"all"`.
+    pub fn stop_mode(&self, mode: Option<&str>) -> Result<Value> {
+        let stop_warp = matches!(mode, None | Some("all") | Some("warp"));
+        let stop_bypass = matches!(mode, None | Some("all") | Some("bypass"));
+        if !stop_warp && !stop_bypass {
+            return Err(Error::new(
+                codes::INVALID_SETTING,
+                "stop mode must be \"warp\", \"bypass\", or \"all\"",
+            ));
+        }
+        // Wake an in-flight endpoint hunt first, then wait for it to release the lifecycle lock.
+        if stop_warp {
+            self.cancel.store(true, Ordering::SeqCst);
+        }
+        let _lifecycle = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
 
-        if st.mode == "bypass" || st.ciadpi_pid.is_some() {
-            if let Some(pac) = self.pac.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                pac.update(None, &[]);
-                pac.stop();
+        self.mutate_state(|s| {
+            if stop_warp && s.warp_phase != Phase::Off {
+                s.warp_phase = Phase::Stopping;
             }
-            if let Some(engine) = self.ciadpi.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                if let Err(e) = engine.stop(&self.paths.ciadpi_pidfile()) {
-                    self.publish("stop_error", e);
-                }
+            if stop_bypass && s.bypass_phase != Phase::Off {
+                s.bypass_phase = Phase::Stopping;
             }
-            if let Some(bin) = self.paths.ciadpi() {
-                byedpi::sweep_orphans(&bin);
-                byedpi::stop_from_pidfile(&bin, &self.paths.ciadpi_pidfile());
-            }
-            if let Err(e) = self.proxy.restore() {
-                self.publish("proxy_restore_failed", e);
-            }
+            s.recompute_overall();
+        });
+        self.publish("phase", "stopping");
+
+        if stop_bypass {
+            self.stop_bypass_locked();
+        }
+        if stop_warp {
+            self.stop_warp_locked();
         }
 
-        if st.mode == "warp" {
-            if let Some(cli) = self.warp_cli() {
-                // Remove only the exclusions we added; a user's own split tunnel is untouched.
-                for range in &settings.exclude_ranges {
-                    if let Err(e) = warp::remove_exclusion(&cli, range) {
-                        self.publish("route_cleanup_failed", format!("{range}: {e}"));
-                    }
-                }
-                if let Err(e) = warp::disconnect(&cli) {
-                    self.publish("warp_disconnect_failed", e);
-                }
-            }
-            let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
-            s.exclude_ranges.clear();
-            let _ = self.save_settings(&s);
+        let still_active = {
+            let s = self.state();
+            s.warp_phase == Phase::On || s.bypass_phase == Phase::On
+        };
+        if !still_active {
+            // Join the health loop only after the route is gone: a curl probe may be in flight for
+            // up to 10 s and must not delay restoring the proxy or killing ciadpi.
+            self.stop_health();
         }
-
-        // Join the health loop only after the route is gone: a curl probe may be in flight for
-        // up to 10 s and must not delay restoring the proxy or killing ciadpi.
-        self.stop_health();
 
         let st = self.mutate_state(|s| {
-            s.phase = Phase::Off;
-            s.mode = "off".into();
-            s.started_at = None;
+            if stop_bypass {
+                s.bypass_phase = Phase::Off;
+                s.ciadpi_pid = None;
+                s.pac_url = None;
+                s.socks_proxy = None;
+                s.http_proxy = None;
+                s.https_proxy = None;
+                s.bind = None;
+            }
+            if stop_warp {
+                s.warp_phase = Phase::Off;
+                s.warp_full_tunnel = false;
+            }
+            s.recompute_overall();
+            if s.phase == Phase::Off {
+                s.started_at = None;
+                s.error = None;
+                s.health = None;
+            }
+        });
+        self.save_state();
+        self.bus.publish("phase", if st.phase == Phase::Off { "off" } else { "updated" }, st);
+        Ok(self.status())
+    }
+
+    fn stop_bypass_locked(&self) {
+        if let Some(pac) = self.pac.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            pac.update(None, &[]);
+            pac.stop();
+        }
+        if let Some(engine) = self.ciadpi.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            if let Err(e) = engine.stop(&self.paths.ciadpi_pidfile()) {
+                self.publish("stop_error", e);
+            }
+        }
+        if let Some(bin) = self.paths.ciadpi() {
+            byedpi::sweep_orphans(&bin);
+            byedpi::stop_from_pidfile(&bin, &self.paths.ciadpi_pidfile());
+        }
+        if let Err(e) = self.proxy.restore() {
+            self.publish("proxy_restore_failed", e);
+        }
+    }
+
+    fn stop_warp_locked(&self) {
+        let settings = self.settings();
+        if let Some(cli) = self.warp_cli() {
+            // Remove only the exclusions we added; a user's own split tunnel is untouched.
+            for range in &settings.exclude_ranges {
+                if let Err(e) = warp::remove_exclusion(&cli, range) {
+                    self.publish("route_cleanup_failed", format!("{range}: {e}"));
+                }
+            }
+            if let Err(e) = warp::disconnect(&cli) {
+                self.publish("warp_disconnect_failed", e);
+            }
+        }
+        let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+        s.exclude_ranges.clear();
+        let _ = self.save_settings(&s);
+    }
+
+    fn cleanup_bypass(&self) {
+        self.stop_bypass_locked();
+        self.mutate_state(|s| {
             s.ciadpi_pid = None;
             s.pac_url = None;
             s.socks_proxy = None;
             s.http_proxy = None;
             s.https_proxy = None;
             s.bind = None;
-            s.error = None;
-            s.health = None;
-            s.warp_full_tunnel = false;
         });
-        self.save_state();
-        self.bus.publish("phase", "off", st);
-        Ok(self.status())
     }
 
-    /// Best-effort rollback used when a start fails halfway.
-    fn cleanup(&self) {
-        self.stop_health();
-        if let Some(pac) = self.pac.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            pac.update(None, &[]);
-            pac.stop();
-        }
-        if let Some(engine) = self.ciadpi.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            let _ = engine.stop(&self.paths.ciadpi_pidfile());
-        }
-        // A start can fail before the handle above is stored; the pidfile still knows it.
-        if let Some(bin) = self.paths.ciadpi() {
-            byedpi::stop_from_pidfile(&bin, &self.paths.ciadpi_pidfile());
-        }
-        let _ = self.proxy.restore();
-        if let Some(cli) = self.warp_cli() {
-            let settings = self.settings();
-            for range in &settings.exclude_ranges {
-                let _ = warp::remove_exclusion(&cli, range);
-            }
-            let _ = warp::disconnect(&cli);
-            let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
-            s.exclude_ranges.clear();
-            let _ = self.save_settings(&s);
-        }
+    fn cleanup_warp(&self) {
+        self.stop_warp_locked();
+        self.mutate_state(|s| {
+            s.warp_full_tunnel = false;
+        });
     }
 
     pub fn register(&self) -> Result<Value> {
@@ -734,34 +787,39 @@ impl Engine {
     /// direct probe would leak the very domains we are trying to protect.
     pub fn health(&self) -> Result<HealthReport> {
         let st = self.state();
-        let route = match st.mode.as_str() {
-            "warp"
-                if st.phase == Phase::On
-                    && st.warp_full_tunnel
-                    && self
-                        .warp_cli()
-                        .map(|cli| is_connected(&warp::status(&cli)) && warp::is_full_tunnel(&cli))
-                        .unwrap_or(false) =>
-            {
-                let iface = std::env::var("SPLITWIRE_WARP_IFACE")
-                    .unwrap_or_else(|_| warp::INTERFACE.to_string());
-                Route::Interface(iface)
-            }
-            "warp" => return Err(Error::with_hint(
-                codes::NO_TUNNEL,
-                "WARP is not connected as a full tunnel; refusing to leak a direct health check",
-                "warp-cli --accept-tos status",
-            )),
-            "bypass" if st.phase == Phase::On => match st.bind.as_deref() {
+        let bypass_on = st.bypass_phase == Phase::On
+            || (st.bypass_phase == Phase::Off && st.mode == "bypass" && st.phase == Phase::On);
+        let warp_on = st.warp_phase == Phase::On
+            || (st.warp_phase == Phase::Off && st.mode == "warp" && st.phase == Phase::On);
+
+        let route = if bypass_on {
+            match st.bind.as_deref() {
                 Some(host) if host != "127.0.0.1" => {
                     Route::SocksAt(host.to_string(), st.socks_port)
                 }
                 _ => Route::Socks(st.socks_port),
-            },
-            _ => return Err(Error::new(
+            }
+        } else if warp_on {
+            let ok = st.warp_full_tunnel
+                && self
+                    .warp_cli()
+                    .map(|cli| is_connected(&warp::status(&cli)) && warp::is_full_tunnel(&cli))
+                    .unwrap_or(false);
+            if !ok {
+                return Err(Error::with_hint(
+                    codes::NO_TUNNEL,
+                    "WARP is not connected as a full tunnel; refusing to leak a direct health check",
+                    "warp-cli --accept-tos status",
+                ));
+            }
+            let iface = std::env::var("SPLITWIRE_WARP_IFACE")
+                .unwrap_or_else(|_| warp::INTERFACE.to_string());
+            Route::Interface(iface)
+        } else {
+            return Err(Error::new(
                 codes::NO_TUNNEL,
                 "Splitwire is off; health checks only run through WARP or the local ciadpi proxy",
-            )),
+            ));
         };
         let settings = self.settings();
         let report = health::check(&settings.sites, &route);
@@ -795,31 +853,32 @@ impl Engine {
                         std::thread::sleep(Duration::from_millis(250));
                     }
                     let st = state.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                    let route = match st.mode.as_str() {
-                        "warp"
-                            if st.phase == Phase::On
-                                && st.warp_full_tunnel
-                                && warp_bin
-                                    .as_ref()
-                                    .map(|bin| {
-                                        let cli = WarpCli::new(bin.clone());
-                                        is_connected(&warp::status(&cli))
-                                            && warp::is_full_tunnel(&cli)
-                                    })
-                                    .unwrap_or(false) =>
-                        {
-                            let iface = std::env::var("SPLITWIRE_WARP_IFACE")
-                                .unwrap_or_else(|_| warp::INTERFACE.to_string());
-                            Route::Interface(iface)
-                        }
-                        "warp" => continue,
-                        "bypass" if st.phase == Phase::On => match st.bind.as_deref() {
+                    let bypass_on = st.bypass_phase == Phase::On
+                        || (st.bypass_phase == Phase::Off && st.mode == "bypass" && st.phase == Phase::On);
+                    let warp_on = st.warp_phase == Phase::On
+                        || (st.warp_phase == Phase::Off && st.mode == "warp" && st.phase == Phase::On);
+                    let route = if bypass_on {
+                        match st.bind.as_deref() {
                             Some(host) if host != "127.0.0.1" => {
                                 Route::SocksAt(host.to_string(), st.socks_port)
                             }
                             _ => Route::Socks(st.socks_port),
-                        },
-                        _ => continue,
+                        }
+                    } else if warp_on
+                        && st.warp_full_tunnel
+                        && warp_bin
+                            .as_ref()
+                            .map(|bin| {
+                                let cli = WarpCli::new(bin.clone());
+                                is_connected(&warp::status(&cli)) && warp::is_full_tunnel(&cli)
+                            })
+                            .unwrap_or(false)
+                    {
+                        let iface = std::env::var("SPLITWIRE_WARP_IFACE")
+                            .unwrap_or_else(|_| warp::INTERFACE.to_string());
+                        Route::Interface(iface)
+                    } else {
+                        continue;
                     };
                     let report = health::check(&settings.sites, &route);
                     {
