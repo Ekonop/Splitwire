@@ -15,17 +15,19 @@ let busy = false;          // a start/stop/health call is in flight
 let lastError = null;
 
 const warpOn = (s) => {
+  if (!s || !s.state) return false;
   const st = s.state, w = s.warp || {};
   if (st.warp_phase === "on" || st.warp_phase === "starting") return true;
   if ((st.mode === "warp" || st.mode === "both") && (st.phase === "on" || st.phase === "starting")) return true;
   return !!w.connected;
 };
 const bypassOn = (s) => {
+  if (!s || !s.state) return false;
   const st = s.state;
   if (st.bypass_phase === "on" || st.bypass_phase === "starting") return true;
   return (st.mode === "bypass" || st.mode === "both") && (st.phase === "on" || st.phase === "starting");
 };
-const offline = (s) => !s.daemon_running && !s.ciadpi_running;
+const offline = (s) => !s || (!s.daemon_running && !s.ciadpi_running);
 
 function swap(el, text) {
   // Same motion contract as the desktop apps: only animate when the text really changed.

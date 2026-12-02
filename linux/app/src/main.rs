@@ -100,6 +100,7 @@ fn which(name: &str) -> Option<std::path::PathBuf> {
 
 #[tauri::command]
 async fn status(state: State<'_, Arc<AppState>>) -> Result<Value, String> {
+    ensure_daemon(&state.paths)?;
     call(&state.paths, json!({"cmd":"status"}))
 }
 
@@ -154,6 +155,7 @@ async fn progress(state: State<'_, Arc<AppState>>) -> Result<Option<String>, Str
 
 #[tauri::command]
 async fn settings(state: State<'_, Arc<AppState>>) -> Result<Value, String> {
+    ensure_daemon(&state.paths)?;
     let status = call(&state.paths, json!({"cmd":"status"}))?;
     let mut s = status["settings"].clone();
     s["default_flags"] = json!(config::DEFAULT_FLAGS);
