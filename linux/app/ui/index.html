@@ -1,73 +1,85 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Splitwire</title>
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="common.css">
+  <link rel="stylesheet" href="panel.css">
 </head>
 <body>
-  <header class="bar">
-    <div class="brand">
-      <span class="logo" aria-hidden="true"></span>
-      <div>
-        <h1>Splitwire</h1>
-        <p class="sub">Unblock a filtered network</p>
+  <div id="root">
+    <!-- Cloudflare WARP: the main switch. One state, one card: the headline is its title. -->
+    <section class="card hero" id="hero">
+      <div class="hero-top">
+        <div class="orb" id="orb" aria-hidden="true">
+          <span class="orb-glow"></span>
+          <svg class="orb-arc" viewBox="0 0 60 60"><circle cx="30" cy="30" r="28"/></svg>
+          <span class="orb-glyph" id="orb-glyph"></span>
+        </div>
+        <span class="eyebrow">Cloudflare WARP</span>
+        <button class="switch" id="warp-switch" role="switch" aria-checked="false" aria-label="Cloudflare WARP"
+                title="Turn WARP on or off (Ctrl+T)"></button>
       </div>
-    </div>
-    <span id="phase" class="pill">off</span>
-  </header>
-
-  <main>
-    <section class="modes" role="group" aria-label="Mode">
-      <button class="mode" data-mode="off">
-        <span class="mode-name">Off</span>
-        <span class="mode-note">Restore everything</span>
-      </button>
-      <button class="mode" data-mode="warp">
-        <span class="mode-name">WARP</span>
-        <span class="mode-note">Whole-device tunnel</span>
-      </button>
-      <button class="mode" data-mode="bypass">
-        <span class="mode-name">SNI Bypass</span>
-        <span class="mode-note">Local ciadpi proxy</span>
-      </button>
-    </section>
-
-    <div id="banner" class="banner" hidden>
-      <strong id="banner-title"></strong>
-      <p id="banner-body"></p>
-      <button id="banner-action" class="link" hidden></button>
-    </div>
-
-    <section class="block">
-      <h2>Connection</h2>
-      <dl id="facts" class="facts"></dl>
-    </section>
-
-    <section class="block">
-      <div class="row">
-        <h2>Health</h2>
-        <button id="check" class="ghost">Check now</button>
+      <h1 class="headline swapper" id="headline" aria-live="polite"></h1>
+      <div class="subline swapper" id="subline"></div>
+      <div id="live-slot"></div>
+      <div class="warp-card" id="warp-card"></div>
+      <!-- Progress and Stop: in the hero, or under step 2 of the hotspot card. -->
+      <div class="live" id="warp-live" hidden>
+        <div class="live-text" id="live-text"></div>
+        <div class="live-row">
+          <div class="bar" id="live-bar"><span></span></div>
+          <button class="link" id="warp-stop" data-action="warp-stop"
+                  title="Stops trying. WARP stays off.">Stop</button>
+        </div>
       </div>
-      <p id="health-summary" class="muted">Health checks run only through the tunnel.</p>
-      <ul id="health" class="sites"></ul>
     </section>
 
-    <section class="block">
-      <div class="row">
-        <h2>Diagnostics</h2>
-        <button id="log" class="ghost">ciadpi log</button>
+    <!-- The bypass (ByeDPI): for websites blocked by name, secondary. -->
+    <section class="card bypass" id="bypass">
+      <div class="bypass-row">
+        <span class="dot" id="bypass-dot"></span>
+        <div class="bypass-text">
+          <div class="card-title">Bypass</div>
+          <div class="card-line swapper" id="bypass-line"></div>
+        </div>
+        <span id="busy" hidden></span>
+        <button class="switch small" id="bypass-switch" role="switch" aria-checked="false" aria-label="Bypass"
+                title="Opens websites this network blocks by name. Not for apps or games. (Ctrl+B)"></button>
       </div>
-      <pre id="log-view" class="log" hidden></pre>
+      <div id="banners"></div>
     </section>
-  </main>
 
-  <footer class="foot">
-    <button id="quit" class="ghost danger">Quit Splitwire</button>
-    <span class="muted">Closing this window keeps it in the tray.</span>
-  </footer>
+    <!-- Test sites: collapsed by default. -->
+    <section class="card sites" id="sites">
+      <button class="sites-head" id="sites-head" aria-expanded="false" aria-controls="sites-body">
+        <span class="card-title">Test sites</span>
+        <span class="chip" id="summary"></span>
+        <span class="chevron" id="chevron"></span>
+      </button>
+      <div class="sites-body" id="sites-body">
+        <div class="sites-inner">
+          <div class="site-list" id="site-list"></div>
+          <div class="hint" id="hint" hidden>Turn WARP or the bypass on to check these.</div>
+          <div class="sites-foot">
+            <span class="via" id="via"></span>
+            <span id="check-busy" hidden></span>
+            <button class="icon-btn" id="refresh" title="Check test sites now (Ctrl+R)" aria-label="Check test sites now"></button>
+          </div>
+        </div>
+      </div>
+    </section>
 
+    <footer class="foot">
+      <button class="foot-btn" data-action="help" title="Opens the picture guide (works offline)"></button>
+      <button class="foot-btn" data-action="settings" title="Settings (Ctrl+,)"></button>
+      <button class="foot-btn" data-action="log" title="Open the log"></button>
+      <span class="spacer"></span>
+      <button class="foot-btn" data-action="quit" title="Quit Splitwire (Ctrl+Q)"></button>
+    </footer>
+  </div>
+  <script src="common.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

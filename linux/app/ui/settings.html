@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Splitwire Settings</title>
+  <link rel="stylesheet" href="common.css">
+  <link rel="stylesheet" href="settings.css">
+</head>
+<body>
+  <div class="win">
+    <nav class="tabs" role="tablist">
+      <button class="tab" role="tab" data-pane="general" data-icon="tabGeneral">General</button>
+      <button class="tab" role="tab" data-pane="sites" data-icon="tabSites">Test Sites</button>
+      <button class="tab" role="tab" data-pane="routed" data-icon="tabRouted">Sites for the bypass</button>
+    </nav>
+
+    <main>
+      <section class="pane" id="pane-general" role="tabpanel">
+        <div class="card">
+          <div class="card-row">
+            <div class="label">
+              <div class="title">Open at Login</div>
+              <div class="caption" id="login-caption"></div>
+            </div>
+            <span class="switch-state" id="login-state">Off</span>
+            <button class="switch" id="login" role="switch" aria-checked="false" aria-label="Open at Login"></button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-row">
+            <div class="label">
+              <div class="title">Set the desktop proxy</div>
+              <div class="caption" id="desktop-caption">Point KDE or GNOME at Splitwire while the bypass is on.</div>
+            </div>
+            <span class="switch-state" id="desktop-state">Off</span>
+            <button class="switch" id="desktop" role="switch" aria-checked="false" aria-label="Set the desktop proxy"></button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="title">Bypass proxy</div>
+          <div class="radios" role="radiogroup" aria-label="Bypass proxy">
+            <label class="radio"><input type="radio" name="proxy" value="pac"><span>PAC file (recommended)</span></label>
+            <label class="radio"><input type="radio" name="proxy" value="socks"><span>SOCKS5 for everything</span></label>
+          </div>
+          <div class="card-row">
+            <div class="label">
+              <div class="title small">Listener address</div>
+              <div class="caption">Leave empty for this computer only. A hotspot gateway (e.g. 10.42.0.1) lets phones use it too.</div>
+            </div>
+            <input class="value" id="lan-bind" placeholder="127.0.0.1" size="14">
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="title">Bypass for</div>
+          <div class="radios" role="radiogroup" aria-label="Bypass for">
+            <label class="radio"><input type="radio" name="route" value="all"><span>All websites</span></label>
+            <label class="radio"><input type="radio" name="route" value="only"><span id="only-label">Only your chosen sites</span></label>
+          </div>
+          <div class="caption" id="route-caption"></div>
+        </div>
+
+        <div class="section-label">Advanced</div>
+        <div class="card">
+          <div class="title">ByeDPI flags</div>
+          <textarea id="flags" rows="3"></textarea>
+          <div class="action-row">
+            <div class="status" id="flags-status"></div>
+            <button class="btn" id="flags-default">Reset to defaults</button>
+            <button class="btn primary" id="flags-apply" title="Apply (Ctrl+S)">Apply</button>
+          </div>
+          <div class="card-row warp-address" title="Saved by Splitwire inside the Cloudflare WARP app. It only affects WARP. To remove it, see &quot;Undo everything&quot; in README-Windows.txt.">
+            <div class="label">
+              <div class="title small">Saved WARP address</div>
+              <div class="caption">The address that worked last time. Saved inside the Cloudflare WARP app.</div>
+            </div>
+            <span class="value" id="warp-address"></span>
+          </div>
+        </div>
+      </section>
+
+      <section class="pane list-pane" id="pane-sites" role="tabpanel" hidden>
+        <p class="info">Checked every 90 seconds through the bypass when it is on, otherwise through WARP. Never checked directly on this network. Use sites that are blocked on this network. One per line.</p>
+        <textarea id="sites-text"></textarea>
+        <div class="action-row">
+          <div class="status count" id="sites-count"></div>
+          <button class="btn" id="sites-defaults">Reset to defaults</button>
+          <button class="btn" id="sites-revert">Undo changes</button>
+          <button class="btn primary" id="sites-save" title="Save (Ctrl+S)">Save</button>
+        </div>
+      </section>
+
+      <section class="pane list-pane" id="pane-routed" role="tabpanel" hidden>
+        <p class="info">Used when the bypass is set to “Only your chosen sites”. One per line. gog.com also covers www.gog.com.</p>
+        <textarea id="routed-text"></textarea>
+        <div class="action-row">
+          <div class="status count" id="routed-count"></div>
+          <button class="btn" id="routed-defaults">Reset to defaults</button>
+          <button class="btn" id="routed-revert">Undo changes</button>
+          <button class="btn primary" id="routed-save" title="Save (Ctrl+S)">Save</button>
+        </div>
+      </section>
+    </main>
+  </div>
+  <script src="common.js"></script>
+  <script src="settings.js"></script>
+</body>
+</html>
