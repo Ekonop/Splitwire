@@ -1,0 +1,144 @@
+/* The Settings window: pill tabs, large hairline cards, pill buttons; same theme as the panel. */
+
+html, body { height: 100%; overflow: hidden; }
+
+.win { height: 100%; display: flex; flex-direction: column; }
+
+/* ---------- Tabs: a pill segmented control ---------- */
+
+.tabs {
+  display: flex;
+  gap: 4px;
+  margin: 16px 20px 0;
+  padding: 4px;
+  flex: none;
+  align-self: flex-start;
+  background: var(--card);
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+}
+.tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  height: 34px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-2);
+  transition: transform 0.5s var(--spring), background-color 0.2s, color 0.2s;
+}
+.tab:hover { color: var(--text); }
+.tab:active { transform: scale(0.96); transition-duration: 0.1s, 0.2s, 0.2s; }
+.tab svg.i { width: 15px; height: 15px; }
+.tab[aria-selected="true"] { background: var(--inverse); color: var(--inverse-text); }
+
+main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.pane { flex: 1; min-height: 0; padding: 14px 20px 20px; display: flex; flex-direction: column; gap: 10px; }
+
+/* ---------- Cards ---------- */
+
+.card {
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.card-row { display: flex; align-items: center; gap: 12px; }
+.card-row .label { flex: 1; min-width: 0; }
+.title {
+  font-family: var(--font-display);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.caption { font-size: 12px; line-height: 16px; color: var(--text-2); }
+.caption.warn { color: var(--amber); }
+.card-row .caption { margin-top: 2px; }
+.switch-state { font-size: 13px; color: var(--text-2); min-width: 24px; text-align: right; }
+
+/* ---------- Radios ---------- */
+
+.radios { display: flex; flex-direction: column; gap: 2px; }
+.radio { display: flex; align-items: center; gap: 10px; min-height: 30px; font-size: 14px; }
+.radio input {
+  appearance: none;
+  -webkit-appearance: none;
+  margin: 0;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1.5px solid var(--text-3);
+  background: transparent;
+  display: grid;
+  place-items: center;
+  flex: none;
+  transition: border-color 0.15s, background-color 0.15s;
+}
+.radio input::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--inverse-text);
+  transform: scale(0);
+  transition: transform 0.45s var(--spring);
+}
+.radio:hover input:not(:checked) { border-color: var(--text-2); }
+.radio input:checked { background: var(--inverse); border-color: var(--inverse); }
+.radio input:checked::after { transform: scale(1); }
+html.kbd .radio input:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+
+/* ---------- Text areas and action rows ---------- */
+
+#flags { height: 82px; }
+.list-pane textarea { flex: 1; min-height: 0; }
+.info { margin: 0 0 2px; font-size: 13px; line-height: 18px; color: var(--text-2); }
+
+.action-row { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
+.action-row .status {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-2);
+}
+.action-row .status .ring { margin-top: 0; }
+.action-row .status .i { margin-top: 0; }
+.action-row .status.error { color: var(--red); }
+.action-row .status .msg { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+html:not(.kbd) .radio input:focus { outline: none; }
+
+/* ---------- Advanced ---------- */
+
+.section-label {
+  margin: 4px 4px -4px;
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+.title.small { font-size: 13px; line-height: 18px; }
+.warp-address { padding-top: 10px; border-top: 1px solid var(--hairline); }
+.warp-address .value {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  -webkit-user-select: text;
+  user-select: text;
+}
+#pane-general { overflow-y: auto; }
+
+/* Linux adds proxy controls to General, so the pane may scroll on small screens. */
+.pane { overflow-y: auto; }
