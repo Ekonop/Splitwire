@@ -743,7 +743,9 @@ impl Engine {
                         .map(|cli| is_connected(&warp::status(&cli)) && warp::is_full_tunnel(&cli))
                         .unwrap_or(false) =>
             {
-                Route::Direct
+                let iface = std::env::var("SPLITWIRE_WARP_IFACE")
+                    .unwrap_or_else(|_| warp::INTERFACE.to_string());
+                Route::Interface(iface)
             }
             "warp" => return Err(Error::with_hint(
                 codes::NO_TUNNEL,
@@ -806,7 +808,9 @@ impl Engine {
                                     })
                                     .unwrap_or(false) =>
                         {
-                            Route::Direct
+                            let iface = std::env::var("SPLITWIRE_WARP_IFACE")
+                                .unwrap_or_else(|_| warp::INTERFACE.to_string());
+                            Route::Interface(iface)
                         }
                         "warp" => continue,
                         "bypass" if st.phase == Phase::On => match st.bind.as_deref() {

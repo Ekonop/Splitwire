@@ -266,7 +266,12 @@ fn tray_actions(app: &AppHandle, id: &str) {
             });
         }
         "health" => {
-            let _ = call(&paths, json!({"cmd":"health"}));
+            let handle = app.clone();
+            let paths = paths.clone();
+            std::thread::spawn(move || {
+                let _ = call(&paths, json!({"cmd":"health"}));
+                let _ = handle.emit("splitwire://changed", ());
+            });
             show_panel(app);
         }
         mode @ ("warp" | "bypass") => {
