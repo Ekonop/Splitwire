@@ -12,11 +12,11 @@ use crate::health::{self, HealthReport};
 use crate::paths::LinuxPaths;
 use crate::platform::{DesktopProxy, PlatformProxy, ProxyApply};
 use crate::state::{ApiError, EventBus, Phase, RuntimeState};
-use crate::warp::{self, SearchEnd, WarpCli};
+use crate::warp::{self, KeyStep, SearchEnd, WarpCli};
 use serde::Serialize;
 use serde_json::{json, Value};
 use splitwire_shared::probe::Route;
-use splitwire_shared::warp_endpoints::{candidates, MAX_TRIES, TRY_SECONDS};
+use splitwire_shared::warp_endpoints::{candidates, is_connected, MAX_TRIES, TRY_SECONDS};
 use std::net::{IpAddr, Ipv4Addr, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -246,8 +246,9 @@ impl Engine {
                 st.endpoint = Some(ep);
             }
         }
+        let bind = st.bind.as_deref().unwrap_or("127.0.0.1");
         let ciadpi_running = self.ciadpi.lock().map(|c| c.is_some()).unwrap_or(false)
-            || (st.mode == "bypass" && byedpi::port_listening(st.socks_port));
+            || (st.mode == "bypass" && byedpi::port_listening_on(bind, st.socks_port));
         let settings = self.settings();
         json!({
             "state": st,
@@ -283,6 +284,7 @@ impl Engine {
             s.mode = mode.to_string();
             s.error = None;
             s.health = None;
+            s.warp_full_tunnel = false;
         });
         self.publish("phase", format!("starting {mode}"));
 
@@ -327,6 +329,13 @@ impl Engine {
                 "sudo systemctl enable --now warp-svc",
             ));
         }
+        if let Err(e) = warp::set_mode_warp(&cli) {
+            return Err(Error::with_hint(
+                codes::WARP_REFUSED,
+                format!("could not select WARP's full-tunnel mode: {e}"),
+                "warp-cli --accept-tos mode warp",
+            ));
+        }
         let reg = warp::registration(&cli);
         if !reg.registered {
             return Err(Error::with_hint(
@@ -334,6 +343,32 @@ impl Engine {
                 "Cloudflare WARP has no registration, and the current network appears to block the registration API",
                 "Run `splitwire-cli register` once on an unfiltered network (or `warp-cli --accept-tos registration new`).",
             ));
+        }
+        // New WARP installs register with a MASQUE (P-256) key. Setting the protocol to
+        // WireGuard does not change it, and WARP keeps dialing MASQUE against endpoints that
+        // only answer WireGuard. Re-key first; that needs Cloudflare's API, which may be
+        // blocked on exactly the networks this is for.
+        if reg.is_masque {
+            self.publish(
+                "warp_key",
+                "WARP's key is MASQUE-only; requesting a WireGuard key",
+            );
+            match warp::ensure_wireguard_key(&cli) {
+                KeyStep::Rekeyed => self.publish(
+                    "warp_key",
+                    "WARP now holds a WireGuard key; continuing",
+                ),
+                KeyStep::Failed(why) => {
+                    return Err(Error::with_hint(
+                        codes::MASQUE_FALLBACK,
+                        format!(
+                            "WARP's registration only has a MASQUE key, so WARP keeps dialing MASQUE instead of WireGuard ({why})"
+                        ),
+                        "Cloudflare's API is blocked here, so the key cannot be replaced. Connect this machine once through an unfiltered network (phone hotspot), then run `splitwire-cli register` (or `warp-cli --accept-tos tunnel rotate-keys`) to mint a WireGuard key.",
+                    ))
+                }
+                KeyStep::NotNeeded => {}
+            }
         }
         if settings.prefer_wireguard {
             if let Err(e) = warp::set_protocol_wireguard(&cli) {
@@ -488,15 +523,17 @@ impl Engine {
             )
         })?;
 
-        let pac = Arc::new(
-            crate::pac::start_for(Some(bind_ip), settings.pac_port).map_err(|e| {
-                Error::with_hint(
+        let pac = match crate::pac::start_for(Some(bind_ip), settings.pac_port) {
+            Ok(pac) => Arc::new(pac),
+            Err(e) => {
+                let _ = engine.stop(&self.paths.ciadpi_pidfile());
+                return Err(Error::with_hint(
                     codes::PORT_IN_USE,
                     e,
                     format!("Choose another pac_port (currently {})", settings.pac_port),
-                )
-            })?,
-        );
+                ));
+            }
+        };
         let domains = if settings.only_routed {
             settings.routed.clone()
         } else {
@@ -521,13 +558,15 @@ impl Engine {
             } else {
                 ProxyApply::pac(&pac_url, ignore)
             };
-            self.proxy.snapshot_and_apply(&apply).map_err(|e| {
-                Error::with_hint(
+            if let Err(e) = self.proxy.snapshot_and_apply(&apply) {
+                pac.stop();
+                let _ = engine.stop(&self.paths.ciadpi_pidfile());
+                return Err(Error::with_hint(
                     codes::INTERNAL,
                     e,
                     "The desktop proxy was left unchanged or restored.",
-                )
-            })?;
+                ));
+            }
             applied_proxy = true;
         }
 
@@ -623,6 +662,7 @@ impl Engine {
             s.bind = None;
             s.error = None;
             s.health = None;
+            s.warp_full_tunnel = false;
         });
         self.save_state();
         self.bus.publish("phase", "off", st);
@@ -639,6 +679,10 @@ impl Engine {
         if let Some(engine) = self.ciadpi.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = engine.stop(&self.paths.ciadpi_pidfile());
         }
+        // A start can fail before the handle above is stored; the pidfile still knows it.
+        if let Some(bin) = self.paths.ciadpi() {
+            byedpi::stop_from_pidfile(&bin, &self.paths.ciadpi_pidfile());
+        }
         let _ = self.proxy.restore();
         if let Some(cli) = self.warp_cli() {
             let settings = self.settings();
@@ -653,6 +697,7 @@ impl Engine {
     }
 
     pub fn register(&self) -> Result<Value> {
+        let _lifecycle = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
         let cli = self.warp_cli().ok_or_else(|| {
             Error::with_hint(
                 codes::WARP_NOT_INSTALLED,
@@ -669,7 +714,20 @@ impl Engine {
             )
         })?;
         self.publish("warp_registration", "registered");
-        Ok(json!({ "registration": reg }))
+        if reg.is_masque {
+            match warp::ensure_wireguard_key(&cli) {
+                KeyStep::Rekeyed => self.publish("warp_key", "WARP now holds a WireGuard key"),
+                KeyStep::NotNeeded => {}
+                KeyStep::Failed(why) => {
+                    return Err(Error::with_hint(
+                        codes::MASQUE_FALLBACK,
+                        format!("the new registration still has a MASQUE key ({why})"),
+                        "Cloudflare's API must be reachable to mint a WireGuard key. Try again on an unfiltered network.",
+                    ))
+                }
+            }
+        }
+        Ok(json!({ "registration": warp::registration(&cli) }))
     }
 
     /// Health checks are only allowed through a real tunnel. `Off` is an error by design: a
@@ -677,15 +735,27 @@ impl Engine {
     pub fn health(&self) -> Result<HealthReport> {
         let st = self.state();
         let route = match st.mode.as_str() {
-            "warp" if st.warp_full_tunnel => Route::Direct,
-            "warp" => {
-                return Err(Error::with_hint(
-                    codes::NO_TUNNEL,
-                    "WARP is not a full tunnel; refusing to leak a direct health check",
-                    "warp-cli --accept-tos mode warp",
-                ))
+            "warp"
+                if st.phase == Phase::On
+                    && st.warp_full_tunnel
+                    && self
+                        .warp_cli()
+                        .map(|cli| is_connected(&warp::status(&cli)) && warp::is_full_tunnel(&cli))
+                        .unwrap_or(false) =>
+            {
+                Route::Direct
             }
-            "bypass" if st.phase == Phase::On => Route::Socks(st.socks_port),
+            "warp" => return Err(Error::with_hint(
+                codes::NO_TUNNEL,
+                "WARP is not connected as a full tunnel; refusing to leak a direct health check",
+                "warp-cli --accept-tos status",
+            )),
+            "bypass" if st.phase == Phase::On => match st.bind.as_deref() {
+                Some(host) if host != "127.0.0.1" => {
+                    Route::SocksAt(host.to_string(), st.socks_port)
+                }
+                _ => Route::Socks(st.socks_port),
+            },
             _ => return Err(Error::new(
                 codes::NO_TUNNEL,
                 "Splitwire is off; health checks only run through WARP or the local ciadpi proxy",
@@ -707,6 +777,7 @@ impl Engine {
         let state = self.state.clone();
         let bus = self.bus.clone();
         let interval = settings.health_seconds.max(10);
+        let warp_bin = self.warp_bin.clone();
         let handle = std::thread::Builder::new()
             .name("splitwire-health".into())
             .spawn(move || {
@@ -723,8 +794,22 @@ impl Engine {
                     }
                     let st = state.lock().unwrap_or_else(|e| e.into_inner()).clone();
                     let route = match st.mode.as_str() {
-                        "warp" if st.warp_full_tunnel => Route::Direct,
-                        "bypass" => match st.bind.as_deref() {
+                        "warp"
+                            if st.phase == Phase::On
+                                && st.warp_full_tunnel
+                                && warp_bin
+                                    .as_ref()
+                                    .map(|bin| {
+                                        let cli = WarpCli::new(bin.clone());
+                                        is_connected(&warp::status(&cli))
+                                            && warp::is_full_tunnel(&cli)
+                                    })
+                                    .unwrap_or(false) =>
+                        {
+                            Route::Direct
+                        }
+                        "warp" => continue,
+                        "bypass" if st.phase == Phase::On => match st.bind.as_deref() {
                             Some(host) if host != "127.0.0.1" => {
                                 Route::SocksAt(host.to_string(), st.socks_port)
                             }
