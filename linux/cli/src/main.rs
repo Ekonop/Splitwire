@@ -158,7 +158,9 @@ fn flag_value<'a>(argv: &'a [String], name: &str) -> Option<&'a str> {
 fn call(paths: &LinuxPaths, req: Value) -> Result<Value, Exit> {
     let mut stream = UnixStream::connect(paths.socket())
         .map_err(|e| Exit::Failed(Error::new("daemon_unavailable", e.to_string())))?;
-    stream.set_read_timeout(Some(Duration::from_secs(120))).ok();
+    // A WARP endpoint hunt can legitimately take several minutes; status/stop are
+    // answered immediately, so a generous cap only matters for `start`.
+    stream.set_read_timeout(Some(Duration::from_secs(900))).ok();
     writeln!(stream, "{req}").map_err(io_err)?;
     let mut line = String::new();
     BufReader::new(stream)
