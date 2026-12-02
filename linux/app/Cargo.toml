@@ -1,0 +1,21 @@
+[package]
+name = "splitwire-linux-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Splitwire Linux tray application (Tauri)"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+splitwire-linux-core = { path = "../core" }
+serde_json = "1"
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[[bin]]
+name = "splitwire-tray"
+path = "src/main.rs"
