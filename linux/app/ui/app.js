@@ -25,21 +25,24 @@ const offline = (s) => !s.daemon_running && !s.ciadpi_running;
 function swap(el, text) {
   // Same motion contract as the desktop apps: only animate when the text really changed.
   if (el.dataset.text === text) return;
+  const first = el.dataset.text === undefined;
   el.dataset.text = text;
-  if (still() || !el.firstChild) {
-    el.textContent = text;
+  el.hidden = !text;
+  const span = document.createElement("span");
+  span.className = "swap";
+  span.textContent = text;
+  if (first || still()) {
+    el.replaceChildren(span);
     return;
   }
-  const old = el.firstElementChild;
-  if (old) {
-    old.className = "swap out";
-    setTimeout(() => old.remove(), 240);
+  for (const old of el.querySelectorAll(".swap:not(.out)")) {
+    old.classList.add("out");
+    old.setAttribute("aria-hidden", "true");
+    setTimeout(() => old.remove(), 260);
   }
-  const next = document.createElement("div");
-  next.className = "swap in";
-  next.textContent = text;
-  el.append(next);
-  requestAnimationFrame(() => requestAnimationFrame(() => next.classList.remove("in")));
+  span.classList.add("in");
+  el.appendChild(span);
+  requestAnimationFrame(() => requestAnimationFrame(() => span.classList.remove("in")));
 }
 
 function setSwitch(el, on, disabled = false) {
@@ -323,7 +326,10 @@ function renderSites(s) {
   if (!h) via.textContent = warpOn(s) || bypassOn(s) ? "No check ran yet." : "Turn WARP or the bypass on to check these.";
   else {
     const when = h.at ? new Date(h.at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
-    via.textContent = `Checked ${when} via ${h.route}`;
+    const route = h.route && h.route.startsWith("interface:")
+      ? `WARP (${h.route.slice("interface:".length)})`
+      : h.route;
+    via.textContent = `Checked ${when} via ${route}`;
   }
   $("refresh").disabled = busy || offline(s);
 }
@@ -365,8 +371,8 @@ async function refresh() {
     }
     render(s);
   } catch (e) {
-    $("headline").textContent = "Splitwire's daemon isn't running";
-    $("subline").textContent = String(e);
+    swap($("headline"), "Splitwire's daemon isn't running");
+    swap($("subline"), String(e));
   }
 }
 
@@ -406,7 +412,8 @@ $("warp-switch").addEventListener("click", () => (warpOn(S) ? stopAll() : startW
 $("bypass-switch").addEventListener("click", () => (bypassOn(S) ? stopAll() : startBypass()));
 $("sites-head").addEventListener("click", () => {
   sitesOpen = !sitesOpen;
-  renderSites(S);
+  if (S) renderSites(S);
+  fitWindow();
 });
 $("refresh").addEventListener("click", () => act(() => invoke("health")));
 $("warp-stop").addEventListener("click", stopAll);
