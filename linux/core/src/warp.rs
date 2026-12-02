@@ -52,13 +52,43 @@ impl WarpRunner for WarpCli {
             cmd.arg("--accept-tos");
         }
         cmd.args(args);
-        match cmd.output() {
-            Ok(out) => {
-                let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-                text.push_str(&String::from_utf8_lossy(&out.stderr));
-                (out.status.code().unwrap_or(-1), text)
+        cmd.stdout(std::process::Stdio::piped());
+        cmd.stderr(std::process::Stdio::piped());
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(e) => return (-1, e.to_string()),
+        };
+        // rotate-keys talks to the Cloudflare API and can stall on a filtered
+        // network; every other subcommand should answer immediately.
+        let limit = if args.join(" ").contains("rotate-keys") {
+            std::time::Duration::from_secs(120)
+        } else {
+            std::time::Duration::from_secs(30)
+        };
+        let started = std::time::Instant::now();
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    let mut text = String::new();
+                    if let Some(mut out) = child.stdout.take() {
+                        let _ = std::io::Read::read_to_string(&mut out, &mut text);
+                    }
+                    if let Some(mut err) = child.stderr.take() {
+                        let _ = std::io::Read::read_to_string(&mut err, &mut text);
+                    }
+                    return (status.code().unwrap_or(-1), text);
+                }
+                Ok(None) if started.elapsed() > limit => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return (
+                        124,
+                        format!("{} {} timed out", self.label(), args.join(" ")),
+                    );
+                }
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
+                Err(e) => return (-1, e.to_string()),
             }
-            Err(e) => (-1, e.to_string()),
         }
     }
 
@@ -139,6 +169,10 @@ pub fn set_protocol_wireguard(r: &dyn WarpRunner) -> Result<(), String> {
     ok(r, &["tunnel", "protocol", "set", "WireGuard"]).map(|_| ())
 }
 
+pub fn set_mode_warp(r: &dyn WarpRunner) -> Result<(), String> {
+    ok(r, &["mode", "warp"]).map(|_| ())
+}
+
 pub fn set_endpoint(r: &dyn WarpRunner, ep: &str) -> Result<(), String> {
     ok(r, &["tunnel", "endpoint", "set", ep]).map(|_| ())
 }
@@ -157,6 +191,113 @@ pub fn register(r: &dyn WarpRunner) -> Result<Registration, String> {
     } else {
         Err("warp-cli registration new reported success but no registration is present".into())
     }
+}
+
+/// What `ensure_wireguard_key` did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeyStep {
+    /// The registration already has a WireGuard key (or cannot be read).
+    NotNeeded,
+    /// WARP replaced its MASQUE key with a WireGuard one.
+    Rekeyed,
+    /// The key is still a MASQUE one: replacing it failed (usually the API is blocked here).
+    Failed(String),
+}
+
+/// New installs of WARP register with an ECDSA P-256 key, which only MASQUE uses. Setting the
+/// protocol to WireGuard does not change the key: WARP keeps dialing MASQUE, and the WireGuard
+/// endpoints Splitwire tries never answer. `tunnel rotate-keys` mints a Curve25519 key, but it
+/// needs Cloudflare's API, which the networks this feature exists for usually block.
+pub fn ensure_wireguard_key(r: &dyn WarpRunner) -> KeyStep {
+    if !registration(r).is_masque {
+        return KeyStep::NotNeeded;
+    }
+    let _ = disconnect(r);
+    if let Err(e) = set_protocol_wireguard(r) {
+        return KeyStep::Failed(e);
+    }
+    if !protocol(r)
+        .as_deref()
+        .is_some_and(|p| p.eq_ignore_ascii_case("WireGuard"))
+    {
+        return KeyStep::Failed("WARP did not switch its protocol to WireGuard".into());
+    }
+    let (code, out) = r.run(&["tunnel", "rotate-keys"]);
+    // Its exit code is not trusted: read the key itself.
+    for _ in 0..5 {
+        if !registration(r).is_masque {
+            return KeyStep::Rekeyed;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let why = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    let why = why
+        .trim_start_matches("Error:")
+        .trim()
+        .trim_end_matches('.');
+    let why = if why.is_empty() {
+        format!("warp-cli exit code {code}")
+    } else {
+        why.chars().take(140).collect::<String>()
+    };
+    KeyStep::Failed(why)
+}
+
+/// Where WARP's service log is; overridable for tests.
+fn service_log() -> PathBuf {
+    std::env::var_os("SPLITWIRE_WARP_LOG")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/var/log/cloudflare-warp/cfwarp_service_log.txt"))
+}
+
+fn service_log_mark() -> Option<u64> {
+    std::fs::metadata(service_log()).ok().map(|m| m.len())
+}
+
+/// Which protocols WARP dialed in these log lines: (MASQUE, WireGuard). The protocol is a field
+/// of the tracing span, under names that change between WARP versions, so the field is matched.
+fn dialed_protocols(log: &str) -> (bool, bool) {
+    let (mut masque, mut wireguard) = (false, false);
+    for field in ["{protocol=\"", "{primary=\""] {
+        for (at, _) in log.match_indices(field) {
+            let value = log[at + field.len()..].split('"').next().unwrap_or("");
+            masque |= value.eq_ignore_ascii_case("masque");
+            wireguard |= value.eq_ignore_ascii_case("wireguard");
+        }
+    }
+    (masque, wireguard)
+}
+
+/// True if, since `mark`, WARP dialed MASQUE and never WireGuard.
+fn dialed_only_masque_since(mark: Option<u64>) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    const MAX: u64 = 2 << 20;
+    let Some(mark) = mark else { return false };
+    let Ok(mut file) = std::fs::File::open(service_log()) else {
+        return false;
+    };
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let start = if mark <= len {
+        mark.max(len.saturating_sub(MAX))
+    } else {
+        len.saturating_sub(MAX)
+    };
+    let mut bytes = Vec::new();
+    if file.seek(SeekFrom::Start(start)).is_err() || file.take(MAX).read_to_end(&mut bytes).is_err()
+    {
+        return false;
+    }
+    dialed_protocols(&String::from_utf8_lossy(&bytes)) == (true, false)
+}
+
+fn version(r: &dyn WarpRunner) -> Option<String> {
+    let (code, out) = r.run(&["--version"]);
+    if code != 0 {
+        return None;
+    }
+    out.split_whitespace()
+        .find(|w| w.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        .map(str::to_string)
 }
 
 /// Adds a range to WARP's split-tunnel list (i.e. excludes it from the tunnel). Idempotent.
@@ -269,6 +410,7 @@ pub fn search(
         }
     }
 
+    let mut masque_tries = 0usize;
     for ep in candidates().into_iter().take(total) {
         if stop.load(Ordering::Relaxed) {
             restore(r);
@@ -296,6 +438,7 @@ pub fn search(
                 tried,
             };
         }
+        let mark = service_log_mark();
         if let Err(e) = connect(r) {
             restore(r);
             return SearchOutcome {
@@ -315,6 +458,25 @@ pub fn search(
             return SearchOutcome {
                 end: SearchEnd::Connected,
                 endpoint: Some(ep),
+                tried,
+            };
+        }
+        if stop.load(Ordering::Relaxed) {
+            continue;
+        }
+        // WARP can accept the WireGuard setting and still dial MASQUE (a MASQUE key). Every
+        // other endpoint would fail the same way; two tries in a row settle it.
+        if dialed_only_masque_since(mark) {
+            masque_tries += 1;
+        } else {
+            masque_tries = 0;
+        }
+        if masque_tries == 2 {
+            let v = version(r);
+            restore(r);
+            return SearchOutcome {
+                end: SearchEnd::DialsMasque(v),
+                endpoint: None,
                 tried,
             };
         }
@@ -588,6 +750,80 @@ mod tests {
         assert!(matches!(out.end, SearchEnd::Stopped));
         assert_eq!(out.tried, 0);
         assert!(fake.endpoint.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn masque_registration_is_rekeyed() {
+        use std::sync::atomic::AtomicBool as Flag;
+        struct R {
+            keyed: Flag,
+            protocol: std::sync::Mutex<String>,
+        }
+        impl WarpRunner for R {
+            fn run(&self, args: &[&str]) -> (i32, String) {
+                match args.join(" ").as_str() {
+                    "registration show" => {
+                        let key = if self.keyed.load(Ordering::Relaxed) {
+                            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                        } else {
+                            "3059301306072a8648ce3d020106082a8648ce3d03010703420004"
+                        };
+                        (0, format!("Account type: Free\nPublic key: {key}\n"))
+                    }
+                    "settings" => (
+                        0,
+                        format!(
+                            "Mode: Warp\nWARP tunnel protocol: {}\n",
+                            self.protocol.lock().unwrap()
+                        ),
+                    ),
+                    "tunnel protocol set WireGuard" => {
+                        *self.protocol.lock().unwrap() = "WireGuard".into();
+                        (0, String::new())
+                    }
+                    "tunnel rotate-keys" => {
+                        self.keyed.store(true, Ordering::Relaxed);
+                        (0, String::new())
+                    }
+                    "disconnect" => (0, String::new()),
+                    _ => (0, String::new()),
+                }
+            }
+            fn label(&self) -> String {
+                "fake".into()
+            }
+        }
+        let fake = R {
+            keyed: Flag::new(false),
+            protocol: std::sync::Mutex::new("MASQUE".into()),
+        };
+        assert_eq!(ensure_wireguard_key(&fake), KeyStep::Rekeyed);
+        assert!(registration(&fake).public_key.as_deref().unwrap().len() == 64);
+    }
+
+    #[test]
+    fn masque_key_that_cannot_be_replaced_is_reported() {
+        struct R;
+        impl WarpRunner for R {
+            fn run(&self, args: &[&str]) -> (i32, String) {
+                match args.join(" ").as_str() {
+                    "registration show" => (
+                        0,
+                        "Account type: Free\nPublic key: 3059301306072a8648ce3d020106082a8648ce3d03010703420004\n".into(),
+                    ),
+                    "settings" => (0, "Mode: Warp\nWARP tunnel protocol: WireGuard\n".into()),
+                    "tunnel rotate-keys" => (1, "Error: Failed to communicate with the WARP API".into()),
+                    _ => (0, String::new()),
+                }
+            }
+            fn label(&self) -> String {
+                "fake".into()
+            }
+        }
+        match ensure_wireguard_key(&R) {
+            KeyStep::Failed(why) => assert!(why.contains("WARP API")),
+            other => panic!("expected Failed, got {other:?}"),
+        }
     }
 
     #[test]
