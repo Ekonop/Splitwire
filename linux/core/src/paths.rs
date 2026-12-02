@@ -83,23 +83,32 @@ impl LinuxPaths {
     /// `$SPLITWIRE_CIADPI`, then a binary shipped next to the executable, then common install
     /// prefixes, then PATH. A distro package puts it in /usr/lib/splitwire/.
     pub fn ciadpi(&self) -> Option<PathBuf> {
-        self.find_binary(
-            "ciadpi",
-            &[
-                "/usr/lib/splitwire/ciadpi",
-                "/usr/local/lib/splitwire/ciadpi",
-            ],
-        )
+        let mut extra = vec![
+            PathBuf::from("/usr/lib/splitwire/ciadpi"),
+            PathBuf::from("/usr/local/lib/splitwire/ciadpi"),
+            self.home.join(".local/lib/splitwire/ciadpi"),
+        ];
+        // install.sh --prefix <dir> puts the CLI in <dir>/bin and ciadpi in
+        // <dir>/lib/splitwire, so resolve it relative to our own executable too.
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(prefix) = exe.parent().and_then(|p| p.parent()) {
+                extra.push(prefix.join("lib/splitwire/ciadpi"));
+            }
+        }
+        self.find_binary("ciadpi", &extra)
     }
 
     pub fn warp_cli(&self) -> Option<PathBuf> {
         self.find_binary(
             "warp-cli",
-            &["/usr/bin/warp-cli", "/usr/local/bin/warp-cli"],
+            &[
+                PathBuf::from("/usr/bin/warp-cli"),
+                PathBuf::from("/usr/local/bin/warp-cli"),
+            ],
         )
     }
 
-    fn find_binary(&self, env: &str, extra: &[&str]) -> Option<PathBuf> {
+    fn find_binary(&self, env: &str, extra: &[PathBuf]) -> Option<PathBuf> {
         let var = format!("SPLITWIRE_{}", env.replace('-', "_").to_uppercase());
         if let Some(p) = std::env::var_os(&var).map(PathBuf::from) {
             if is_executable(&p) {
@@ -115,9 +124,8 @@ impl LinuxPaths {
             }
         }
         for p in extra {
-            let p = PathBuf::from(p);
-            if is_executable(&p) {
-                return Some(p);
+            if is_executable(p) {
+                return Some(p.clone());
             }
         }
         std::env::var_os("PATH").and_then(|paths| {
