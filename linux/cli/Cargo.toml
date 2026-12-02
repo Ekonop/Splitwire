@@ -1,0 +1,17 @@
+[package]
+name = "splitwire-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Headless Splitwire CLI and JSON daemon for Linux"
+
+[[bin]]
+name = "splitwire-cli"
+path = "src/main.rs"
+
+[dependencies]
+splitwire-linux-core = { path = "../core" }
+serde_json = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

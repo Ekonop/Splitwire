@@ -1,0 +1,14 @@
+[package]
+name = "splitwire-linux-core"
+description = "Splitwire for Linux: WARP endpoint hunting, ByeDPI/ciadpi bypass, PAC and fail-open desktop proxy handling"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+splitwire-shared = { path = "../../shared" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

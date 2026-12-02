@@ -13,6 +13,7 @@ path = "src/bin/selftest.rs"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+splitwire-shared = { path = "../../shared" }
 
 # Owned by the system-layer agent: add Win32 features here as needed.
 [target.'cfg(windows)'.dependencies]

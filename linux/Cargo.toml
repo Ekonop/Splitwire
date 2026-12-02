@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = ["core", "cli", "app"]
+# `cargo build` / `cargo test` stay lean: the Tauri tray app needs the full WebKitGTK stack
+# and is built explicitly (`cargo build -p splitwire-linux-app`) or by install.sh.
+default-members = ["core", "cli"]
+
+[workspace.package]
+version = "0.3.0"
+edition = "2021"
+license = "MIT"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

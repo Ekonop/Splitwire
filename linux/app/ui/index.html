@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Splitwire</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="bar">
+    <div class="brand">
+      <span class="logo" aria-hidden="true"></span>
+      <div>
+        <h1>Splitwire</h1>
+        <p class="sub">Unblock a filtered network</p>
+      </div>
+    </div>
+    <span id="phase" class="pill">off</span>
+  </header>
+
+  <main>
+    <section class="modes" role="group" aria-label="Mode">
+      <button class="mode" data-mode="off">
+        <span class="mode-name">Off</span>
+        <span class="mode-note">Restore everything</span>
+      </button>
+      <button class="mode" data-mode="warp">
+        <span class="mode-name">WARP</span>
+        <span class="mode-note">Whole-device tunnel</span>
+      </button>
+      <button class="mode" data-mode="bypass">
+        <span class="mode-name">SNI Bypass</span>
+        <span class="mode-note">Local ciadpi proxy</span>
+      </button>
+    </section>
+
+    <div id="banner" class="banner" hidden>
+      <strong id="banner-title"></strong>
+      <p id="banner-body"></p>
+      <button id="banner-action" class="link" hidden></button>
+    </div>
+
+    <section class="block">
+      <h2>Connection</h2>
+      <dl id="facts" class="facts"></dl>
+    </section>
+
+    <section class="block">
+      <div class="row">
+        <h2>Health</h2>
+        <button id="check" class="ghost">Check now</button>
+      </div>
+      <p id="health-summary" class="muted">Health checks run only through the tunnel.</p>
+      <ul id="health" class="sites"></ul>
+    </section>
+
+    <section class="block">
+      <div class="row">
+        <h2>Diagnostics</h2>
+        <button id="log" class="ghost">ciadpi log</button>
+      </div>
+      <pre id="log-view" class="log" hidden></pre>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <button id="quit" class="ghost danger">Quit Splitwire</button>
+    <span class="muted">Closing this window keeps it in the tray.</span>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
