@@ -146,16 +146,22 @@ Measured on the development machine (CachyOS, KDE Wayland, Cloudflare WARP
 | Check | Result |
 | --- | --- |
 | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| `cargo test --workspace` (linux) / shared | 21 + 16 passing |
+| `cargo test --workspace` (linux) / shared | 23 + 16 passing |
 | bypass start, PAC + SOCKS probe of normal sites | 200 through `socks5h://` |
 | direct probe of the blocked test sites | TLS reset / timeout (IP-level block) |
-| WARP endpoint hunt | 16 candidates tried, no WireGuard handshake on this network; returned `no_endpoint` and restored the previous override |
+| WARP endpoint hunt (MASQUE registration) | 16 candidates tried, no WireGuard handshake, `no_endpoint`, previous override restored |
+| WARP with WireGuard registration | connected in ~2 s on `188.114.97.1:854`; `warp=on`; all six test sites open |
 | `SIGTERM` teardown | daemon and ciadpi gone, port closed, snapshot and socket removed |
 | `SIGKILL` recovery | next launch swept the tagged ciadpi and restored the proxy snapshot |
 
 The same network blocks the six default test sites at the IP layer, so no SNI desync
 preset can make them pass here; the health report classifies them as blocked rather than
-pretending the bypass worked.
+pretending the bypass worked. Through the WARP tunnel the same six sites returned 200.
+
+A MASQUE-only registration is the most common "WARP will not connect" cause on Linux.
+The engine detects the P-256 key, forces WireGuard mode and calls
+`warp-cli tunnel rotate-keys`; when Cloudflare's API is unreachable it returns
+`masque_fallback` with the one-time instructions instead of starting a doomed hunt.
 
 ## Notes and limitations
 
