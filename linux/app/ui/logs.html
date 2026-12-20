@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Splitwire Diagnostics</title>
+  <link rel="stylesheet" href="common.css">
+  <link rel="stylesheet" href="logs.css">
+</head>
+<body>
+  <div class="diag">
+    <header class="diag-head">
+      <nav class="seg" role="tablist">
+        <button class="seg-btn" data-view="report" role="tab" aria-selected="true">Diagnostic report</button>
+        <button class="seg-btn" data-view="daemon" role="tab" aria-selected="false">Daemon log</button>
+        <button class="seg-btn" data-view="ciadpi" role="tab" aria-selected="false">ByeDPI log</button>
+      </nav>
+      <div class="diag-actions">
+        <button class="btn small" id="copy">Copy</button>
+        <button class="btn small" id="export">Export bundle</button>
+        <button class="btn small" id="refresh" title="Refresh">Refresh</button>
+      </div>
+    </header>
+    <div class="diag-sub">
+      <span id="path-line">Loading…</span>
+      <label class="auto"><input type="checkbox" id="auto" checked><span>Auto-refresh</span></label>
+    </div>
+    <pre id="console" tabindex="0" aria-live="polite"></pre>
+    <footer class="diag-foot">
+      <span class="status" id="status"></span>
+      <button class="btn small" id="close">Close</button>
+    </footer>
+  </div>
+  <script src="common.js"></script>
+  <script src="logs.js"></script>
+</body>
+</html>

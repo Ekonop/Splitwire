@@ -1,0 +1,53 @@
+/* Diagnostics window: same monochrome cards and pill controls as the panel/settings. */
+
+html, body { height: 100%; overflow: hidden; }
+.diag { height: 100%; display: flex; flex-direction: column; padding: 16px 18px; gap: 10px; }
+.diag-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.seg { display: flex; gap: 4px; padding: 4px; background: var(--card); border: 1px solid var(--hairline); border-radius: 999px; }
+.seg-btn {
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-2);
+  transition: background-color 0.15s, color 0.15s, transform 0.5s var(--spring);
+}
+.seg-btn:hover { color: var(--text); }
+.seg-btn:active { transform: scale(0.96); }
+.seg-btn[aria-selected="true"] { background: var(--inverse); color: var(--inverse-text); }
+.diag-actions { display: flex; gap: 6px; margin-left: auto; }
+.diag-sub { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; line-height: 16px; color: var(--text-2); min-height: 22px; }
+#path-line { font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.auto { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.auto input { accent-color: var(--green); }
+#console {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 14px 16px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text);
+  background: var(--card);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-input);
+  -webkit-user-select: text;
+  user-select: text;
+  cursor: text;
+}
+#console:focus { outline: none; border-color: var(--text-3); }
+.diag-foot { display: flex; align-items: center; gap: 12px; }
+.diag-foot .status { flex: 1; min-width: 0; font-size: 12px; line-height: 16px; color: var(--text-2); overflow-wrap: anywhere; }
+.diag-foot .status.ok { color: var(--green); }
+.diag-foot .status.error { color: var(--red); }
+@media (max-width: 620px) {
+  .diag-actions { margin-left: 0; }
+}

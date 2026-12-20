@@ -3,6 +3,7 @@
 pub mod byedpi;
 pub mod config;
 pub mod daemon;
+pub mod diagnostics;
 pub mod engine;
 pub mod health;
 pub mod pac;

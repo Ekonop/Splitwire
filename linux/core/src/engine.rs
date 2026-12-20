@@ -8,10 +8,11 @@
 
 use crate::byedpi::{self, Byedpi};
 use crate::config::{self, Settings};
+use crate::diagnostics;
 use crate::health::{self, HealthReport};
 use crate::paths::LinuxPaths;
-use crate::platform::{DesktopProxy, PlatformProxy, ProxyApply};
-use crate::state::{ApiError, EventBus, Phase, RuntimeState};
+use crate::platform::{Autostart, DesktopProxy, PlatformProxy, ProxyApply, XdgAutostart};
+use crate::state::{ApiError, EventBus, Phase, RuntimeState, WarpProgress};
 use crate::warp::{self, KeyStep, SearchEnd, WarpCli};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -218,7 +219,13 @@ impl Engine {
                 s.bypass_phase = Phase::Failed;
             }
             s.recompute_overall();
-            s.error = Some(err.api());
+            let mapped = err.api();
+            if target == "warp" {
+                s.warp_error = Some(mapped);
+            } else {
+                s.bypass_error = Some(mapped);
+            }
+            s.sync_error();
         });
         self.save_state();
         self.bus.publish("failed", err.to_string(), st);
@@ -232,6 +239,7 @@ impl Engine {
     /// the tray can call it at any time.
     pub fn status(&self) -> Value {
         let mut st = self.state();
+        let report = warp::report(self.warp_bin.clone());
         if let Some(cli) = self.warp_cli() {
             st.warp_status = warp::status(&cli);
             st.warp_full_tunnel = warp::is_full_tunnel(&cli);
@@ -242,15 +250,56 @@ impl Engine {
         }
         let bind = st.bind.as_deref().unwrap_or("127.0.0.1");
         let ciadpi_running = self.ciadpi.lock().map(|c| c.is_some()).unwrap_or(false)
-            || (st.mode == "bypass" && byedpi::port_listening_on(bind, st.socks_port));
+            || (matches!(st.bypass_phase, Phase::On) && byedpi::port_listening_on(bind, st.socks_port));
         let settings = self.settings();
+        let defaults = Settings::default();
+        let lan_range = if settings.exclude_lan {
+            lan_range(settings.lan_bind.as_deref())
+        } else {
+            None
+        };
+        let stale = self.proxy.stale();
         json!({
             "state": st,
             "settings": settings,
-            "warp": warp::report(self.warp_bin.clone()),
+            "defaults": {
+                "flags": defaults.flags,
+                "sites": defaults.sites,
+                "routed": defaults.routed,
+                "routed_count": defaults.routed.len(),
+                "only_routed": defaults.only_routed,
+                "socks_port": defaults.socks_port,
+                "pac_port": defaults.pac_port,
+                "desktop_proxy": defaults.desktop_proxy,
+                "proxy_mode": defaults.proxy_mode,
+                "exclude_lan": defaults.exclude_lan,
+                "find_endpoint": defaults.find_endpoint,
+                "prefer_wireguard": defaults.prefer_wireguard,
+                "health_seconds": defaults.health_seconds,
+            },
+            "warp": report,
+            "problem": warp_problem(&st, &report),
+            "bypass_problem": bypass_problem(&st),
+            "proxy": {
+                "backend": self.proxy.backend(),
+                "stale": stale,
+                "pac_url": st.pac_url,
+                "socks_proxy": st.socks_proxy,
+            },
+            "network": diagnostics::network(&report, lan_range, settings.lan_bind.clone()),
+            "endpoint_candidates": candidates().len(),
+            "warp_candidates": candidates(),
             "ciadpi_running": ciadpi_running,
             "daemon_running": daemon_running(&self.paths),
-            "endpoint_candidates": candidates().len(),
+            "autostart": XdgAutostart::new(self.paths.clone()).installed(),
+            "logs": {
+                "dir": self.paths.logs_dir().display().to_string(),
+                "daemon": self.paths.log_file().display().to_string(),
+                "ciadpi": self.paths.ciadpi_log().display().to_string(),
+                "settings": self.paths.settings_file().display().to_string(),
+                "state": self.paths.state_file().display().to_string(),
+            },
+            "version": env!("CARGO_PKG_VERSION"),
             "pid": std::process::id(),
         })
     }
@@ -280,7 +329,9 @@ impl Engine {
             self.mutate_state(|s| {
                 s.warp_phase = Phase::Starting;
                 s.recompute_overall();
-                s.error = None;
+                s.warp_error = None;
+                s.warp_progress = None;
+                s.sync_error();
                 s.health = None;
                 s.warp_full_tunnel = false;
             });
@@ -309,7 +360,8 @@ impl Engine {
             self.mutate_state(|s| {
                 s.bypass_phase = Phase::Starting;
                 s.recompute_overall();
-                s.error = None;
+                s.bypass_error = None;
+                s.sync_error();
                 s.health = None;
             });
             self.publish("phase", "starting bypass");
@@ -432,7 +484,9 @@ impl Engine {
         }
 
         let ep = if settings.find_endpoint {
-            let mut last = 0usize;
+            let started = crate::now();
+            let mut last_tried = 0usize;
+            let mut last_message = String::new();
             let outcome = warp::search(
                 &cli,
                 MAX_TRIES,
@@ -440,15 +494,56 @@ impl Engine {
                 500,
                 &self.cancel,
                 &mut |p| {
-                    if p.tried != last {
-                        last = p.tried;
-                        let st = self.mutate_state(|s| {
-                            s.endpoint = Some(p.endpoint.clone());
-                        });
+                    // Remaining worst case plus the connect/wait allowance for the current try.
+                    let remaining = (p.total.saturating_sub(p.tried) as u64) * TRY_SECONDS;
+                    let estimate_s = remaining + TRY_SECONDS;
+                    let progress = WarpProgress {
+                        phase: p.phase.clone(),
+                        tried: p.tried,
+                        total: p.total,
+                        endpoint: p.endpoint.clone(),
+                        message: p.message.clone(),
+                        started_at: Some(started),
+                        estimate_s,
+                    };
+                    let changed = p.tried != last_tried || p.message != last_message;
+                    let st = self.mutate_state(|s| {
+                        s.endpoint = Some(p.endpoint.clone());
+                        s.warp_progress = Some(progress);
+                    });
+                    if changed {
+                        last_tried = p.tried;
+                        last_message = p.message.clone();
                         self.bus.publish("warp_progress", p.message, st);
                     }
                 },
             );
+            // Record the terminal state of the hunt even when it failed, for the panel's
+            // "tried N of M" copy.
+            let outcome_end = match &outcome.end {
+                SearchEnd::Connected => ("connected", format!("Connected through {}", outcome.endpoint.clone().unwrap_or_default())),
+                SearchEnd::Stopped => ("stopped", "The endpoint search was stopped".into()),
+                SearchEnd::Refused(e) => ("failed", format!("Endpoint search refused: {e}")),
+                SearchEnd::DialsMasque(p) => ("failed", format!("WARP asked for {} instead of WireGuard", p.clone().unwrap_or_else(|| "MASQUE".into()))),
+                SearchEnd::NoneWorked(n) => ("failed", format!("None of the {n} candidate endpoints completed a WireGuard handshake")),
+            };
+            let _ = self.mutate_state(|s| {
+                let (tried, total) = s
+                    .warp_progress
+                    .as_ref()
+                    .map(|p| (p.tried, p.total))
+                    .unwrap_or((outcome.tried, MAX_TRIES));
+                let mut p = s.warp_progress.take().unwrap_or_default();
+                p.phase = outcome_end.0.into();
+                p.tried = tried;
+                p.total = total;
+                p.message = outcome_end.1.clone();
+                p.estimate_s = 0;
+                if outcome_end.0 == "failed" {
+                    p.endpoint.clear();
+                }
+                s.warp_progress = Some(p);
+            });
             match outcome.end {
                 SearchEnd::Connected => outcome.endpoint,
                 SearchEnd::Stopped => return Err(Error::new(codes::WARP_REFUSED, "endpoint search was stopped")),
@@ -670,6 +765,7 @@ impl Engine {
         let st = self.mutate_state(|s| {
             if stop_bypass {
                 s.bypass_phase = Phase::Off;
+                s.bypass_error = None;
                 s.ciadpi_pid = None;
                 s.pac_url = None;
                 s.socks_proxy = None;
@@ -679,9 +775,12 @@ impl Engine {
             }
             if stop_warp {
                 s.warp_phase = Phase::Off;
+                s.warp_error = None;
+                s.warp_progress = None;
                 s.warp_full_tunnel = false;
             }
             s.recompute_overall();
+            s.sync_error();
             if s.phase == Phase::Off {
                 s.started_at = None;
                 s.error = None;
@@ -911,7 +1010,12 @@ impl Engine {
     pub fn set(&self, key: &str, value: Value) -> Result<Value> {
         let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
         match key {
-            "flags" => s.flags = as_str(&value, key)?,
+            "flags" => {
+                let flags = as_str(&value, key)?;
+                byedpi::validate_flags(&flags)
+                    .map_err(|e| Error::new(codes::INVALID_SETTING, e))?;
+                s.flags = flags;
+            }
             "sites" => s.sites = as_strings(&value, key)?,
             "routed" => s.routed = as_strings(&value, key)?,
             "only_routed" => s.only_routed = as_bool(&value, key)?,
@@ -1006,9 +1110,290 @@ impl Engine {
         })
     }
 
+    /// Clears a failure notice and puts only failed subsystems back to `Off`, so the
+    /// panel's "dismiss" button does not disturb a different subsystem that is still on.
+    pub fn dismiss(&self) -> Value {
+        let st = self.mutate_state(|s| {
+            if s.warp_phase == Phase::Failed {
+                s.warp_phase = Phase::Off;
+            }
+            if s.bypass_phase == Phase::Failed {
+                s.bypass_phase = Phase::Off;
+            }
+            s.warp_error = None;
+            s.bypass_error = None;
+            s.sync_error();
+            if s.phase == Phase::Off {
+                s.started_at = None;
+            }
+            s.recompute_overall();
+        });
+        self.save_state();
+        self.bus.publish("dismissed", "dismissed the last problem", st);
+        self.status()
+    }
+
+    /// Restores every configurable setting to its default. Refuses while something is on,
+    /// because changing listener ports or flags under a live tunnel is not reversible in place.
+    pub fn reset_settings(&self) -> Result<Value> {
+        if matches!(self.state().phase, Phase::On | Phase::Starting | Phase::Stopping) {
+            return Err(Error::new(
+                codes::BUSY,
+                "stop WARP and the bypass before resetting settings",
+            ));
+        }
+        let defaults = Settings::default();
+        self.save_settings(&defaults)?;
+        *self.settings.lock().unwrap_or_else(|e| e.into_inner()) = defaults.clone();
+        self.publish("settings", "restored default settings");
+        Ok(json!({ "settings": defaults }))
+    }
+
+    /// Tail of the daemon and ciadpi logs plus the in-memory recent events, for the panel's
+    /// log viewer and the diagnostic export.
+    pub fn logs(&self, tail: usize) -> Value {
+        let tail = tail.clamp(1, 2000);
+        let entries = |name: &str, path: PathBuf| -> Value {
+            let text = byedpi::tail_log(&path, tail);
+            let exists = path.exists();
+            let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            json!({
+                "name": name,
+                "path": path.display().to_string(),
+                "exists": exists,
+                "bytes": bytes,
+                "text": text,
+            })
+        };
+        json!({
+            "tail": tail,
+            "dir": self.paths.logs_dir().display().to_string(),
+            "logs": [
+                entries("daemon", self.paths.log_file()),
+                entries("ciadpi", self.paths.ciadpi_log()),
+            ],
+            "events": self.events(),
+        })
+    }
+
+    /// Human-readable diagnostic bundle; `export_diagnostics` also writes it to a file.
+    pub fn diagnostics_text(&self) -> String {
+        let status = self.status();
+        let logs = self.logs(200);
+        let snap = self.paths.proxy_snapshot();
+        let snapshot_present = snap.exists();
+        let mut out = String::new();
+        out.push_str("Splitwire Linux diagnostic report\n");
+        out.push_str("===================================\n");
+        out.push_str(&format!("generated: {}\n", crate::now()));
+        out.push_str(&format!("cli version: {}\n", env!("CARGO_PKG_VERSION")));
+        out.push_str(&format!("kernel: {}\n", diagnostics::kernel()));
+        out.push_str(&format!("arch: {}\n", diagnostics::arch()));
+        out.push_str(&format!("desktop: {}\n", diagnostics::desktop()));
+        out.push_str(&format!("distro: {}\n", warp::distro()));
+        out.push_str(&format!("wsl: {}\n", diagnostics::is_wsl()));
+        out.push_str(&format!("container: {}\n", diagnostics::is_container()));
+        if let Some(w) = &self.warp_bin {
+            out.push_str(&format!("warp-cli: {}\n", w.display()));
+            if let Some(v) = diagnostics::tool_version(w, &["--version"]) {
+                out.push_str(&format!("warp version: {v}\n"));
+            }
+        } else {
+            out.push_str("warp-cli: not found\n");
+        }
+        if let Some(c) = self.paths.ciadpi() {
+            out.push_str(&format!("ciadpi: {}\n", c.display()));
+        } else {
+            out.push_str("ciadpi: not found\n");
+        }
+        out.push_str(&format!("proxy snapshot present: {snapshot_present}\n"));
+        out.push_str("\n--- status JSON ---\n");
+        out.push_str(&serde_json::to_string_pretty(&status).unwrap_or_default());
+        out.push_str("\n\n--- nftables hotspot table (hotspot-hub) ---\n");
+        out.push_str(&serde_json::to_string_pretty(&diagnostics::nft_table("hotspot_splitwire")).unwrap_or_default());
+        out.push_str("\n\n--- in-memory events ---\n");
+        if let Some(events) = logs.get("events").and_then(|v| v.as_array()) {
+            for e in events {
+                out.push_str(&format!(
+                    "#{} {} [{}] {}\n",
+                    e.get("seq").and_then(|v| v.as_u64()).unwrap_or(0),
+                    e.get("at").and_then(|v| v.as_u64()).unwrap_or(0),
+                    e.get("kind").and_then(|v| v.as_str()).unwrap_or(""),
+                    e.get("message").and_then(|v| v.as_str()).unwrap_or("")
+                ));
+            }
+        }
+        out.push_str("\n--- daemon log (tail 200) ---\n");
+        if let Some(arr) = logs.get("logs").and_then(|v| v.as_array()) {
+            for l in arr {
+                out.push_str(&format!("\n[{}] {}\n", l.get("name").and_then(|v| v.as_str()).unwrap_or(""), l.get("text").and_then(|v| v.as_str()).unwrap_or("")));
+            }
+        }
+        out
+    }
+
+    /// Returns the diagnostic bundle and writes it under `~/.local/state/splitwire/` so a
+    /// headless user or hotspot-hub support flow can attach it to a report.
+    pub fn export_diagnostics(&self) -> Result<Value> {
+        let text = self.diagnostics_text();
+        let dir = self.paths.logs_dir();
+        std::fs::create_dir_all(&dir).map_err(map_io)?;
+        let path = dir.join(format!("diagnostics-{}.txt", crate::now()));
+        std::fs::write(&path, &text).map_err(map_io)?;
+        Ok(json!({ "path": path.display().to_string(), "text": text }))
+    }
+
+    /// Restores everything that can be left behind, regardless of how the engine thinks it
+    /// stopped: proxy snapshot, orphaned ciadpi, WARP exclusions and a disconnected tunnel.
+    /// Safe to call repeatedly and while off.
+    pub fn cleanup(&self) -> Result<Value> {
+        let _ = self.stop();
+        if let Some(pac) = self.pac.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            pac.stop();
+        }
+        if let Err(e) = self.proxy.restore() {
+            self.publish("proxy_restore_failed", e);
+        }
+        if let Some(bin) = self.paths.ciadpi() {
+            byedpi::sweep_orphans(&bin);
+            byedpi::stop_from_pidfile(&bin, &self.paths.ciadpi_pidfile());
+        }
+        if let Some(cli) = self.warp_cli() {
+            let settings = self.settings();
+            for range in &settings.exclude_ranges {
+                let _ = warp::remove_exclusion(&cli, range);
+            }
+            let _ = warp::disconnect(&cli);
+        }
+        {
+            let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+            s.exclude_ranges.clear();
+            let _ = self.save_settings(&s);
+        }
+        let st = self.mutate_state(|s| {
+            s.warp_phase = Phase::Off;
+            s.bypass_phase = Phase::Off;
+            s.warp_error = None;
+            s.bypass_error = None;
+            s.warp_progress = None;
+            s.sync_error();
+            s.started_at = None;
+            s.health = None;
+            s.ciadpi_pid = None;
+            s.bind = None;
+            s.pac_url = None;
+            s.socks_proxy = None;
+            s.http_proxy = None;
+            s.https_proxy = None;
+            s.warp_full_tunnel = false;
+            s.recompute_overall();
+        });
+        self.save_state();
+        self.bus.publish("cleanup", "restored routes, proxy settings and processes", st);
+        Ok(self.status())
+    }
+
     pub fn events(&self) -> Vec<crate::state::Event> {
         self.bus.recent()
     }
+}
+
+/// Maps a failure code to the stable `problem.kind` the panel and hotspot-hub consume.
+fn problem_kind(code: &str) -> &'static str {
+    match code {
+        codes::WARP_NOT_INSTALLED => "missing",
+        codes::WARP_SERVICE_INACTIVE => "service_inactive",
+        codes::NEEDS_REGISTRATION => "needs_registration",
+        codes::MASQUE_FALLBACK => "masque_key",
+        codes::NO_ENDPOINT => "no_endpoint",
+        codes::WARP_NOT_FULL_TUNNEL => "not_full_tunnel",
+        codes::WARP_REFUSED => "refused",
+        codes::CIADPI_NOT_INSTALLED => "bypass_missing",
+        codes::CIADPI_FAILED => "bypass_failed",
+        codes::PORT_IN_USE => "port_in_use",
+        codes::NO_TUNNEL => "no_tunnel",
+        codes::INVALID_SETTING => "invalid_setting",
+        _ => "error",
+    }
+}
+
+fn problem_json(
+    kind: &str,
+    subsystem: &str,
+    code: &str,
+    message: impl Into<String>,
+    hint: Option<String>,
+) -> Value {
+    json!({
+        "kind": kind,
+        "subsystem": subsystem,
+        "code": code,
+        "message": message.into(),
+        "hint": hint,
+    })
+}
+
+/// The WARP problem the panel should present, including setup guidance before the first
+/// attempt (not installed / service down / no registration / MASQUE-only key).
+pub fn warp_problem(st: &RuntimeState, w: &warp::WarpReport) -> Option<Value> {
+    if let Some(e) = &st.warp_error {
+        let kind = problem_kind(&e.code);
+        let mut v = problem_json(kind, "warp", &e.code, e.message.clone(), e.hint.clone());
+        if let Some(p) = &st.warp_progress {
+            v["tried"] = json!(p.tried);
+            v["total"] = json!(p.total);
+        }
+        return Some(v);
+    }
+    if !w.installed {
+        return Some(problem_json(
+            "missing",
+            "warp",
+            codes::WARP_NOT_INSTALLED,
+            "Cloudflare WARP is not installed",
+            Some(w.install_hint.clone()),
+        ));
+    }
+    if !w.daemon_active {
+        return Some(problem_json(
+            "service_inactive",
+            "warp",
+            codes::WARP_SERVICE_INACTIVE,
+            format!("warp-svc is {}", w.daemon_state),
+            Some("sudo systemctl enable --now warp-svc".into()),
+        ));
+    }
+    if !w.registration.registered {
+        return Some(problem_json(
+            "needs_registration",
+            "warp",
+            codes::NEEDS_REGISTRATION,
+            "WARP has no registration yet",
+            Some("Run `splitwire-cli register` (or `warp-cli --accept-tos registration new`) on an unfiltered network.".into()),
+        ));
+    }
+    if w.registration.is_masque && st.warp_phase != Phase::On {
+        return Some(problem_json(
+            "masque_key",
+            "warp",
+            codes::MASQUE_FALLBACK,
+            "WARP holds a MASQUE key; it will re-key to WireGuard when started if Cloudflare's API is reachable",
+            Some("If the API is blocked here, run `splitwire-cli register` once on an unfiltered network.".into()),
+        ));
+    }
+    None
+}
+
+/// The bypass problem, separately from WARP so both cards can explain their own state.
+pub fn bypass_problem(st: &RuntimeState) -> Option<Value> {
+    let e = st.bypass_error.as_ref()?;
+    Some(problem_json(
+        problem_kind(&e.code),
+        "bypass",
+        &e.code,
+        e.message.clone(),
+        e.hint.clone(),
+    ))
 }
 
 fn as_str(v: &Value, key: &str) -> Result<String> {
@@ -1036,18 +1421,23 @@ fn as_u64(v: &Value, key: &str) -> Result<u64> {
         .ok_or_else(|| Error::new(codes::INVALID_SETTING, format!("{key} must be a number")))
 }
 fn as_strings(v: &Value, key: &str) -> Result<Vec<String>> {
-    v.as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|x| x.as_str().map(|s| s.to_string()))
-                .collect()
-        })
-        .ok_or_else(|| {
-            Error::new(
-                codes::INVALID_SETTING,
-                format!("{key} must be an array of strings"),
-            )
-        })
+    match v {
+        Value::Array(a) => Ok(a
+            .iter()
+            .filter_map(|x| x.as_str().map(|s| s.to_string()))
+            .collect()),
+        // CLI/shell friendly: one host per line or comma/space separated.
+        Value::String(s) => Ok(s
+            .split(['\n', ',', ' ', '\t'])
+            .map(|x| x.trim())
+            .filter(|x| !x.is_empty())
+            .map(|x| x.to_string())
+            .collect()),
+        _ => Err(Error::new(
+            codes::INVALID_SETTING,
+            format!("{key} must be an array of strings or a newline-separated string"),
+        )),
+    }
 }
 
 fn wait_status(cli: &WarpCli, connected: bool, ticks: usize) -> bool {

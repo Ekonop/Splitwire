@@ -142,3 +142,40 @@ html:not(.kbd) .radio input:focus { outline: none; }
 
 /* Linux adds proxy controls to General, so the pane may scroll on small screens. */
 .pane { overflow-y: auto; }
+
+/* ---------- Text fields and inline actions ---------- */
+
+.field {
+  flex: none;
+  height: 34px;
+  padding: 0 12px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--raised);
+  border: 1px solid transparent;
+  border-radius: 999px;
+  outline: none;
+  -webkit-user-select: text;
+  user-select: text;
+  transition: border-color 0.15s, background-color 0.15s;
+}
+.field:hover { background: var(--raised-2); }
+.field:focus { border-color: var(--text); background: var(--card); }
+.field.port { width: 78px; text-align: center; font-variant-numeric: tabular-nums; }
+.field::placeholder { color: var(--text-3); }
+.field:disabled { opacity: 0.5; }
+input[type="number"]::-webkit-inner-spin-button { opacity: 0.45; }
+
+.action-row.wrap { flex-wrap: wrap; }
+.action-row.wrap .btn { flex: 1 1 auto; }
+#maint-status { margin-top: 2px; }
+#maint-status.ok { color: var(--green); }
+#maint-status.warn { color: var(--amber); }
+.action-row .status.error { color: var(--red); }
+.action-row .status.ok { color: var(--green); }
+.action-row .status.warn { color: var(--amber); }
+#version-line { font-variant-numeric: tabular-nums; }
+
+/* Windows/Linux only status classes used by the panel. */
+#warp-card .problem-body { margin-top: 6px; font-size: 12.5px; line-height: 17px; color: var(--text-2); }

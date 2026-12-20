@@ -40,6 +40,8 @@ struct Request {
     value: Option<Value>,
     #[serde(default)]
     limit: Option<usize>,
+    #[serde(default)]
+    tail: Option<u32>,
 }
 
 pub fn run(paths: LinuxPaths, engine: Arc<Engine>) -> Result<(), String> {
@@ -167,9 +169,26 @@ fn dispatch(req: &Request, engine: &Engine) -> Result<Value, Error> {
             engine.start(&mode)
         }
         "stop" => engine.stop_mode(req.mode.as_deref()),
+        "shutdown" => {
+            // Stop everything, answer the caller, then let the accept loop notice STOP and
+            // remove the socket/pidfile. The engine's signal path runs the same restore again,
+            // which is idempotent.
+            let v = engine.stop_mode(None)?;
+            STOP.store(true, Ordering::SeqCst);
+            Ok(v)
+        }
         "health" => Ok(serde_json::to_value(engine.health()?).unwrap_or(Value::Null)),
         "probe" => Ok(engine.probe(req.limit.unwrap_or(16), 1500)),
         "register" => engine.register(),
+        "dismiss" => Ok(engine.dismiss()),
+        "reset_settings" => engine.reset_settings(),
+        "cleanup" => engine.cleanup(),
+        "logs" => Ok(engine.logs(req.tail.unwrap_or(200) as usize)),
+        "diagnostics" => Ok(json!({
+            "text": engine.diagnostics_text(),
+            "status": engine.status(),
+        })),
+        "export_diagnostics" => engine.export_diagnostics(),
         "events" => Ok(serde_json::to_value(engine.events()).unwrap_or(Value::Null)),
         "set" => {
             let key = req

@@ -26,6 +26,22 @@ pub struct ApiError {
     pub hint: Option<String>,
 }
 
+/// Live progress of the WARP endpoint hunt. Kept after a failure so the UI can say what was
+/// tried, how far it got, and how long the next attempt is expected to take.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct WarpProgress {
+    /// "trying" | "connected" | "failed" | "stopped"
+    pub phase: String,
+    pub tried: usize,
+    pub total: usize,
+    pub endpoint: String,
+    pub message: String,
+    pub started_at: Option<u64>,
+    /// Seconds until the hunt is expected to finish if every remaining endpoint times out.
+    pub estimate_s: u64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RuntimeState {
@@ -49,11 +65,26 @@ pub struct RuntimeState {
     pub socks_proxy: Option<String>,
     pub desktop_backend: String,
     pub error: Option<ApiError>,
+    pub warp_error: Option<ApiError>,
+    pub bypass_error: Option<ApiError>,
+    pub warp_progress: Option<WarpProgress>,
     pub health: Option<HealthReport>,
     pub updated_at: u64,
 }
 
 impl RuntimeState {
+    /// Keeps the legacy single `error` equal to the most relevant per-subsystem failure, so
+    /// existing consumers keep working while the UI can address WARP and bypass separately.
+    pub fn sync_error(&mut self) {
+        self.error = match (&self.warp_error, &self.bypass_error) {
+            (Some(e), _) if self.warp_phase == Phase::Failed => Some(e.clone()),
+            (_, Some(e)) if self.bypass_phase == Phase::Failed => Some(e.clone()),
+            (Some(e), None) => Some(e.clone()),
+            (None, Some(e)) => Some(e.clone()),
+            _ => None,
+        };
+    }
+
     /// Recomputes the aggregate `mode` and `phase` from `warp_phase` and `bypass_phase`.
     pub fn recompute_overall(&mut self) {
         let w_active = matches!(self.warp_phase, Phase::On | Phase::Starting | Phase::Stopping);
@@ -108,6 +139,9 @@ impl Default for RuntimeState {
             socks_proxy: None,
             desktop_backend: "none".into(),
             error: None,
+            warp_error: None,
+            bypass_error: None,
+            warp_progress: None,
             health: None,
             updated_at: 0,
         }

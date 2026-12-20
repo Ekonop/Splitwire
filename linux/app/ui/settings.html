@@ -21,7 +21,7 @@
           <div class="card-row">
             <div class="label">
               <div class="title">Open at Login</div>
-              <div class="caption" id="login-caption"></div>
+              <div class="caption" id="login-caption">Start the tray and daemon when you sign in.</div>
             </div>
             <span class="switch-state" id="login-state">Off</span>
             <button class="switch" id="login" role="switch" aria-checked="false" aria-label="Open at Login"></button>
@@ -48,9 +48,17 @@
           <div class="card-row">
             <div class="label">
               <div class="title small">Listener address</div>
-              <div class="caption">Leave empty for this computer only. A hotspot gateway (e.g. 10.42.0.1) lets phones use it too.</div>
+              <div class="caption">Leave empty for this computer only. A hotspot gateway (e.g. 10.42.0.1) lets phones use it too; never 0.0.0.0.</div>
             </div>
-            <input class="value" id="lan-bind" placeholder="127.0.0.1" size="14">
+            <input class="field" id="lan-bind" placeholder="127.0.0.1" size="14" spellcheck="false" autocomplete="off">
+          </div>
+          <div class="card-row">
+            <div class="label">
+              <div class="title small">SOCKS and PAC ports</div>
+              <div class="caption" id="port-caption">Can only be changed while Splitwire is stopped.</div>
+            </div>
+            <input class="field port" id="socks-port" type="number" min="1" max="65535" aria-label="SOCKS port">
+            <input class="field port" id="pac-port" type="number" min="1" max="65535" aria-label="PAC port">
           </div>
         </div>
 
@@ -63,28 +71,76 @@
           <div class="caption" id="route-caption"></div>
         </div>
 
+        <div class="section-label">WARP and hotspot</div>
+        <div class="card">
+          <div class="card-row">
+            <div class="label">
+              <div class="title small">Exclude the hotspot LAN from WARP</div>
+              <div class="caption" id="exclude-caption">Keeps the local gateway, DHCP and management UI reachable for hotspot clients while WARP carries their internet traffic.</div>
+            </div>
+            <button class="switch small" id="exclude-lan" role="switch" aria-checked="false" aria-label="Exclude the hotspot LAN from WARP"></button>
+          </div>
+          <div class="card-row">
+            <div class="label">
+              <div class="title small">Find a working WARP endpoint first</div>
+              <div class="caption">Try the 188.114.96.0/22 candidates before connecting, so a blocked address does not fail the tunnel.</div>
+            </div>
+            <button class="switch small" id="find-endpoint" role="switch" aria-checked="false" aria-label="Find a working WARP endpoint first"></button>
+          </div>
+          <div class="card-row">
+            <div class="label">
+              <div class="title small">Prefer WireGuard</div>
+              <div class="caption">Linux full tunnel needs WireGuard; if WARP holds a MASQUE key Splitwire re-keys when Cloudflare is reachable.</div>
+            </div>
+            <button class="switch small" id="prefer-wireguard" role="switch" aria-checked="false" aria-label="Prefer WireGuard"></button>
+          </div>
+          <div class="card-row">
+            <div class="label">
+              <div class="title small">Health check interval</div>
+              <div class="caption">Seconds between checks through the active tunnel or local proxy (minimum 10, default 90).</div>
+            </div>
+            <input class="field port" id="health-seconds" type="number" min="10" max="3600" aria-label="Health check interval in seconds">
+          </div>
+          <div class="caption" id="network-summary"></div>
+        </div>
+
         <div class="section-label">Advanced</div>
         <div class="card">
           <div class="title">ByeDPI flags</div>
-          <textarea id="flags" rows="3"></textarea>
+          <textarea id="flags" rows="3" spellcheck="false"></textarea>
           <div class="action-row">
             <div class="status" id="flags-status"></div>
             <button class="btn" id="flags-default">Reset to defaults</button>
             <button class="btn primary" id="flags-apply" title="Apply (Ctrl+S)">Apply</button>
           </div>
-          <div class="card-row warp-address" title="Saved by Splitwire inside the Cloudflare WARP app. It only affects WARP. To remove it, see &quot;Undo everything&quot; in README-Windows.txt.">
+          <div class="card-row warp-address" title="Saved by Splitwire. It only affects WARP; stopping WARP restores the previous endpoint.">
             <div class="label">
               <div class="title small">Saved WARP address</div>
-              <div class="caption">The address that worked last time. Saved inside the Cloudflare WARP app.</div>
+              <div class="caption">The endpoint that worked last time. Saved inside the Cloudflare WARP client.</div>
             </div>
             <span class="value" id="warp-address"></span>
           </div>
+        </div>
+
+        <div class="section-label">Diagnostics and reset</div>
+        <div class="card">
+          <div class="action-row wrap">
+            <button class="btn" id="open-logs">Logs &amp; diagnostics</button>
+            <button class="btn" id="export-diag">Export diagnostics</button>
+            <button class="btn" id="probe-endpoints">Probe endpoints</button>
+          </div>
+          <div class="action-row wrap">
+            <button class="btn" id="cleanup">Undo proxy changes</button>
+            <button class="btn" id="reset-settings">Reset all settings</button>
+          </div>
+          <div class="status" id="maint-status">Nothing exported yet.</div>
+          <div class="caption" id="version-line"></div>
         </div>
       </section>
 
       <section class="pane list-pane" id="pane-sites" role="tabpanel" hidden>
         <p class="info">Checked every 90 seconds through the bypass when it is on, otherwise through WARP. Never checked directly on this network. Use sites that are blocked on this network. One per line.</p>
-        <textarea id="sites-text"></textarea>
+        <textarea id="sites-text" spellcheck="false"></textarea>
         <div class="action-row">
           <div class="status count" id="sites-count"></div>
           <button class="btn" id="sites-defaults">Reset to defaults</button>
@@ -95,7 +151,7 @@
 
       <section class="pane list-pane" id="pane-routed" role="tabpanel" hidden>
         <p class="info">Used when the bypass is set to “Only your chosen sites”. One per line. gog.com also covers www.gog.com.</p>
-        <textarea id="routed-text"></textarea>
+        <textarea id="routed-text" spellcheck="false"></textarea>
         <div class="action-row">
           <div class="status count" id="routed-count"></div>
           <button class="btn" id="routed-defaults">Reset to defaults</button>

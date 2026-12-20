@@ -1,36 +1,31 @@
-// The tray panel, matching the Windows and macOS apps: WARP is the hero (its switch turns
-// Cloudflare WARP on and off), the SNI bypass a smaller card below it, then the test sites
-// (collapsed by default) and the footer. All state comes from the daemon over the same
-// splitwire-cli protocol external supervisors use.
+// Linux tray panel. Every view is rendered from the daemon's `status` JSON: the state
+// machine, WARP endpoint hunt progress, structured WARP/bypass problems, and the latest
+// health-check results. No panel action blocks the UI thread; progress is polled live.
 "use strict";
 
 const $ = (id) => document.getElementById(id);
 const REDUCED = window.matchMedia("(prefers-reduced-motion: reduce)");
 const still = () => document.documentElement.classList.contains("still") || REDUCED.matches;
 
-let S = null;              // { state, settings, warp, ciadpi_running, daemon_running }
-let progress = null;       // last "Trying other addresses: i of n"
+let S = null;
 let sitesOpen = false;
-let busy = false;          // a start/stop/health call is in flight
+let busy = false;
 let lastError = null;
 
 const warpOn = (s) => {
   if (!s || !s.state) return false;
   const st = s.state, w = s.warp || {};
   if (st.warp_phase === "on" || st.warp_phase === "starting") return true;
-  if ((st.mode === "warp" || st.mode === "both") && (st.phase === "on" || st.phase === "starting")) return true;
   return !!w.connected;
 };
 const bypassOn = (s) => {
   if (!s || !s.state) return false;
   const st = s.state;
-  if (st.bypass_phase === "on" || st.bypass_phase === "starting") return true;
-  return (st.mode === "bypass" || st.mode === "both") && (st.phase === "on" || st.phase === "starting");
+  return st.bypass_phase === "on" || st.bypass_phase === "starting";
 };
 const offline = (s) => !s || (!s.daemon_running && !s.ciadpi_running);
 
 function swap(el, text) {
-  // Same motion contract as the desktop apps: only animate when the text really changed.
   if (el.dataset.text === text) return;
   const first = el.dataset.text === undefined;
   el.dataset.text = text;
@@ -60,18 +55,77 @@ function setSwitch(el, on, disabled = false) {
 
 function detail(rows) {
   return Object.entries(rows)
-    .filter(([, v]) => v)
+    .filter(([, v]) => v !== undefined && v !== null && v !== false && v !== "")
     .map(([k, v]) => `${k}: ${v}`)
     .join("\n");
+}
+
+function problemTitle(p) {
+  return {
+    missing: "Cloudflare WARP isn't installed",
+    service_inactive: "WARP's service is stopped",
+    needs_registration: "One-time WARP registration",
+    masque_key: "WARP key needs refreshing",
+    no_endpoint: "No WARP address answered",
+    not_full_tunnel: "WARP isn't in full-tunnel mode",
+    refused: "WARP refused the connection",
+    bypass_missing: "ByeDPI isn't installed",
+    bypass_failed: "The bypass didn't start",
+    port_in_use: "A port Splitwire needs is busy",
+    no_tunnel: "Nothing to check through yet",
+    invalid_setting: "That setting isn't valid",
+  }[p && p.kind] || "Something went wrong";
+}
+
+function problemCard(p, actions, extraTech = {}) {
+  const box = document.createElement("div");
+  box.className = "problem";
+  const title = document.createElement("div");
+  title.className = "problem-title";
+  title.textContent = problemTitle(p);
+  const body = document.createElement("div");
+  body.className = "problem-body";
+  body.textContent = p.message || "Something went wrong.";
+  box.append(title, body);
+  if (p.hint) {
+    const hint = document.createElement("div");
+    hint.className = "problem-body";
+    hint.textContent = p.hint;
+    box.append(hint);
+  }
+  if (actions && actions.length) {
+    const row = document.createElement("div");
+    row.className = "card-actions";
+    for (const [action, label, primary] of actions) {
+      const b = document.createElement("button");
+      b.className = `btn${primary ? " primary" : ""}`;
+      b.textContent = label;
+      b.dataset.action = action;
+      row.append(b);
+    }
+    box.append(row);
+  }
+  const d = document.createElement("details");
+  d.className = "more";
+  d.innerHTML = `<summary>Technical details ${ICON.chevron}</summary><p class="tech"></p>`;
+  d.querySelector("p").textContent = detail({
+    ...extraTech,
+    code: p.code,
+    hint: p.hint,
+    message: p.message,
+  });
+  box.append(d);
+  return box;
 }
 
 // ---------------------------------------------------------------- hero
 
 function heroView(s) {
-  const st = s.state, w = s.warp || {}, err = st.error;
-  const code = err && err.code;
-  const starting = st.warp_phase === "starting" || (st.phase === "starting" && (st.mode === "warp" || st.mode === "both"));
-  if (starting) {
+  const st = s.state, w = s.warp || {}, p = s.problem;
+  if (st.warp_phase === "stopping" || st.phase === "stopping") {
+    return { orb: "busy", glyph: ICON.cloud, head: "Stopping…", sub: "Your network settings are being put back." };
+  }
+  if (st.warp_phase === "starting") {
     return {
       orb: "busy", glyph: ICON.cloud,
       head: "Turning WARP on…",
@@ -79,56 +133,21 @@ function heroView(s) {
       live: true,
     };
   }
-  if (st.warp_phase === "stopping") {
-    return { orb: "busy", glyph: ICON.cloud, head: "Stopping…", sub: "Your network settings are being put back." };
-  }
-  if (code === "needs_registration") {
-    return {
-      orb: "partly", glyph: ICON.cloudUp,
-      head: "One-time WARP registration",
-      sub: "Cloudflare's registration was blocked here, or this device has no key yet.",
-      card: {
-        steps: [
-          "Click Register WARP below. Splitwire creates the key and tries again.",
-          "If Cloudflare's API is blocked on this Wi-Fi, connect once through a phone hotspot or another network.",
-        ],
-        actions: [["register", "Register WARP", true], ["start-warp", "Try again", false]],
-        tech: detail({ detail: err.message, hint: err.hint, status: w.status }),
-      },
-    };
-  }
-  if (code === "warp_not_installed" || (!w.installed && s.daemon_running)) {
-    return {
-      orb: "missing", glyph: ICON.cloudSlash,
-      head: "Cloudflare WARP isn't installed",
-      sub: "Splitwire uses Cloudflare's official Linux client. Install it, then come back.",
-      card: {
-        steps: [w.install_hint || "Install the cloudflare-warp package for your distribution."],
-        actions: [["recheck", "Check again", true]],
-        tech: detail({ package: w.install_hint, binary: w.bin }),
-      },
-    };
-  }
-  if (code === "warp_service_inactive" || (w.installed && w.daemon_active === false)) {
-    return {
-      orb: "partly", glyph: ICON.cloudBang,
-      head: "WARP's service is stopped",
-      sub: "Start Cloudflare's background service, then try again.",
-      card: {
-        steps: ["Run: sudo systemctl enable --now warp-svc"],
-        actions: [["recheck", "Check again", true]],
-        tech: detail({ daemon: w.daemon_state, binary: w.bin }),
-      },
-    };
-  }
   if (st.warp_phase === "failed" || (st.phase === "failed" && st.mode === "warp")) {
+    const p0 = p || { code: "error", message: "WARP didn't connect." };
+    const actions = [["start-warp", "Try again", true]];
+    if (["needs_registration", "masque_key", "registration_failed"].includes(p0.kind) || p0.code === "needs_registration") {
+      actions.unshift(["register", "Register WARP", false]);
+    }
+    actions.push(["diagnostics", "Diagnostics…", false]);
     return {
       orb: "error", glyph: ICON.cloudSlash,
-      head: err ? headlineFor(code) : "WARP didn't connect",
-      sub: err ? err.message : "Something went wrong.",
+      head: problemTitle(p0),
+      sub: p0.message || "Something went wrong.",
       card: {
-        actions: [["start-warp", "Try again", true], ["register", "Register WARP", false]],
-        tech: detail({ detail: err && err.message, hint: err && err.hint, endpoint: st.endpoint, status: w.status }),
+        hint: p0.hint,
+        actions,
+        tech: detail({ endpoint: st.endpoint, status: w.status, protocol: w.protocol }),
       },
     };
   }
@@ -147,13 +166,40 @@ function heroView(s) {
     return {
       orb: "partly", glyph: ICON.cloudBang,
       head: "WARP is connected in another mode",
-      sub: `Mode: ${w.mode || "unknown"}. Splitwire needs full-tunnel WARP.`,
+      sub: `Mode: ${w.mode || "unknown"}. Splitwire needs full-tunnel WireGuard WARP.`,
       card: {
-        steps: ["In a terminal run: warp-cli mode warp", "Then click Try again."],
-        actions: [["start-warp", "Try again", true]],
-        tech: detail({ mode: w.mode, status: w.status }),
+        steps: ["In a terminal run: warp-cli mode warp", "Then click Register WARP or Try again."],
+        actions: [["start-warp", "Try again", true], ["diagnostics", "Diagnostics…", false]],
+        tech: detail({ mode: w.mode, status: w.status, protocol: w.protocol }),
       },
     };
+  }
+  if (warpOn(s) && !w.connected) {
+    return {
+      orb: "busy", glyph: ICON.cloud,
+      head: "Connecting WARP…",
+      sub: w.status || "Waiting for Cloudflare WARP to connect.",
+      live: false,
+      card: { actions: [["start-warp", "Restart WARP", true], ["diagnostics", "Diagnostics…", false]] },
+    };
+  }
+  // Off: still surface setup guidance (install / service / registration) before the switch is
+  // ever pressed, so first-run is not a guess.
+  if (p) {
+    if (p.kind === "missing" || p.kind === "service_inactive" || p.kind === "needs_registration" || p.kind === "masque_key") {
+      const actions = [["recheck", "Check again", true]];
+      if (p.kind === "needs_registration" || p.kind === "masque_key") {
+        actions.unshift(["register", "Register WARP", false]);
+      }
+      actions.push(["diagnostics", "Diagnostics…", false]);
+      return {
+        orb: p.kind === "missing" ? "missing" : "partly",
+        glyph: p.kind === "missing" ? ICON.cloudSlash : p.kind === "service_inactive" ? ICON.cloudBang : ICON.cloudUp,
+        head: problemTitle(p),
+        sub: p.message,
+        card: { hint: p.hint, actions, tech: detail({ binary: w.bin, distro: w.distro, daemon: w.daemon_state, status: w.status }) },
+      };
+    }
   }
   return {
     orb: bypassOn(s) ? "partly" : "off", glyph: ICON.cloud,
@@ -164,25 +210,16 @@ function heroView(s) {
   };
 }
 
-function headlineFor(code) {
-  return {
-    no_endpoint: "No WARP address answered",
-    warp_refused: "WARP refused the connection",
-    warp_not_full_tunnel: "WARP isn't in full-tunnel mode",
-    masque_fallback: "WARP is using the wrong key type",
-    registration_failed: "Registration didn't finish",
-    needs_registration: "One-time WARP registration",
-  }[code] || "WARP didn't connect";
-}
-
 function renderHero(s) {
   const v = heroView(s);
+  const st = s.state;
   const orb = $("orb");
   orb.className = `orb ${v.orb}`;
   $("orb-glyph").innerHTML = v.glyph || ICON.cloud;
   swap($("headline"), v.head);
   swap($("subline"), v.sub || "");
-  setSwitch($("warp-switch"), warpOn(s), busy || s.state.phase === "stopping");
+  const switching = st.phase === "stopping" || st.warp_phase === "stopping" || st.warp_phase === "starting";
+  setSwitch($("warp-switch"), warpOn(s), switching);
 
   const card = $("warp-card");
   const key = JSON.stringify(v.card || null);
@@ -194,6 +231,12 @@ function renderHero(s) {
         const p = document.createElement("p");
         p.className = "card-note";
         p.textContent = v.card.note;
+        card.append(p);
+      }
+      if (v.card.hint) {
+        const p = document.createElement("div");
+        p.className = "problem-body";
+        p.textContent = v.card.hint;
         card.append(p);
       }
       if (v.card.steps) {
@@ -234,12 +277,15 @@ function renderHero(s) {
   const live = $("warp-live");
   live.hidden = !v.live;
   if (v.live) {
-    $("live-text").textContent = progress || "";
-    const m = /(\d+)\s+of\s+(\d+)/.exec(progress || "");
+    const p = st.warp_progress || {};
+    const tried = Number(p.tried || 0);
+    const total = Number(p.total || s.endpoint_candidates || 16);
+    const text = p.message || (total ? `Trying other addresses: ${tried} of ${total}` : "Looking for a reachable WARP endpoint…");
+    $("live-text").textContent = text;
     const bar = $("live-bar");
-    if (m) {
+    if (total > 0 && tried > 0 && !p.phase?.startsWith("finding")) {
       bar.classList.remove("moving");
-      bar.firstElementChild.style.width = `${Math.max(4, (Number(m[1]) / Number(m[2])) * 100)}%`;
+      bar.firstElementChild.style.width = `${Math.max(4, Math.min(100, (tried / total) * 100))}%`;
     } else {
       bar.classList.add("moving");
       bar.firstElementChild.style.width = "";
@@ -252,53 +298,65 @@ function renderHero(s) {
 function renderBypass(s) {
   const st = s.state;
   const on = bypassOn(s);
+  const bp = s.bypass_problem;
   const dot = $("bypass-dot");
-  const bypassStarting = st.bypass_phase === "starting" || (st.phase === "starting" && st.mode === "bypass");
-  const bypassFailed = st.bypass_phase === "failed" || (st.phase === "failed" && st.mode === "bypass");
-  dot.className = "dot" + (on ? " green" : bypassStarting ? " pending" : "");
+  const starting = st.bypass_phase === "starting";
+  const failed = st.bypass_phase === "failed" || (st.phase === "failed" && st.mode === "bypass");
+  dot.className = "dot" + (on ? " green" : starting ? " pending" : "");
   let line = "Opens websites this network blocks by name. Not for apps or games.";
-  if (on) {
+  if (starting) line = "Starting the local SNI proxy…";
+  else if (on) {
     line = st.bind
       ? `On for this computer — ${st.bind}, SOCKS ${st.socks_port}${st.pac_url ? ", PAC ready" : ""}.`
       : `On — SOCKS ${st.socks_port}.`;
-  } else if (bypassFailed) {
-    line = st.error ? st.error.message : "The bypass didn't start.";
+  } else if (failed && bp) {
+    line = bp.message || "The bypass didn't start.";
   }
   swap($("bypass-line"), line);
-  setSwitch($("bypass-switch"), on, busy);
+  setSwitch($("bypass-switch"), on, busy || starting || st.phase === "stopping");
 
   const banners = $("banners");
   banners.replaceChildren();
-  if (bypassFailed && st.error) {
-    const box = document.createElement("div");
-    box.className = "problem";
-    box.innerHTML = `<div class="problem-title"></div><div class="problem-body"></div>
-      <div class="card-actions"><button class="btn primary" data-action="start-bypass">Try again</button>
-      <button class="btn" data-action="settings">Settings…</button></div>
-      <details class="more"><summary>Technical details ${ICON.chevron}</summary><p class="tech"></p></details>`;
-    box.querySelector(".problem-title").textContent = st.error.code === "ciadpi_not_installed"
-      ? "ByeDPI isn't installed" : "The bypass didn't start";
-    box.querySelector(".problem-body").textContent = st.error.message;
-    box.querySelector(".tech").textContent = detail({ code: st.error.code, hint: st.error.hint });
-    banners.append(box);
+  if (failed && bp) {
+    banners.append(problemCard(bp, [["start-bypass", "Try again", true], ["settings", "Settings…", false], ["diagnostics", "Diagnostics…", false]]));
   } else if (on) {
     const box = document.createElement("div");
     box.className = "problem";
-    box.innerHTML = `<div class="problem-body"></div><div class="card-actions">
-      <button class="btn" data-action="open-pac" ${st.pac_url ? "" : "disabled"}>Open PAC file</button>
-      <button class="btn" data-action="copy-socks">Copy SOCKS address</button>
-      <button class="btn" data-action="settings">Settings…</button></div>`;
-    box.querySelector(".problem-body").textContent =
-      "Other devices on your hotspot can use this computer's gateway address with the same PAC and SOCKS ports.";
+    const body = document.createElement("div");
+    body.className = "problem-body";
+    body.textContent = "Other devices on your hotspot can use this computer's gateway address with the same PAC and SOCKS ports.";
+    const row = document.createElement("div");
+    row.className = "card-actions";
+    const add = (action, label, disabled = false) => {
+      const b = document.createElement("button");
+      b.className = "btn";
+      b.textContent = label;
+      b.dataset.action = action;
+      if (disabled) b.disabled = true;
+      row.append(b);
+    };
+    add("open-pac", "Open PAC file", !st.pac_url);
+    add("copy-socks", "Copy SOCKS address");
+    add("settings", "Settings…");
+    add("diagnostics", "Diagnostics…");
+    box.append(body, row);
     banners.append(box);
+  } else if (bp && (bp.kind === "bypass_missing" || bp.kind === "bypass_failed" || bp.kind === "port_in_use")) {
+    banners.append(problemCard(bp, [["start-bypass", "Try again", true], ["settings", "Settings…", false]]));
   }
 }
 
 // ---------------------------------------------------------------- sites
 
+function verdictLabel(v) {
+  return v === "pass" ? "open" : v === "blocked" ? "blocked" : v === "unreachable" ? "no route" : "";
+}
+
 function renderSites(s) {
   const h = s.state.health;
-  const sites = (h && h.sites) || (s.settings.sites || []).map((host) => ({ host, verdict: null, detail: "not checked yet" }));
+  const sites = (h && h.sites && h.sites.length)
+    ? h.sites
+    : (s.settings.sites || []).map((host) => ({ host, verdict: null, detail: "not checked yet" }));
   const open = h ? h.open : 0;
   const total = h ? h.sites.length : sites.length;
   const chip = $("summary");
@@ -307,7 +365,7 @@ function renderSites(s) {
   $("sites").classList.toggle("open", sitesOpen);
   $("sites-head").setAttribute("aria-expanded", sitesOpen ? "true" : "false");
 
-  if (!$("sites").classList.contains("open")) return;
+  if (!sitesOpen) return;
   const list = $("site-list");
   const key = sites.map((r) => `${r.host}:${r.verdict}:${r.detail}`).join("|");
   if (list.dataset.key !== key) {
@@ -325,33 +383,41 @@ function renderSites(s) {
       host.title = r.detail || "";
       const verdict = document.createElement("span");
       verdict.className = "verdict" + (r.verdict && r.verdict !== "pass" ? " bad" : "");
-      verdict.textContent = r.verdict === "pass" ? "open" : r.verdict === "blocked" ? "blocked" : r.verdict === "unreachable" ? "no route" : "";
+      verdict.textContent = verdictLabel(r.verdict);
       row.append(dot, host, verdict);
       list.append(row);
     });
   }
   $("hint").hidden = !!(h && h.sites.length) || bypassOn(s) || warpOn(s);
   const via = $("via");
-  if (!h) via.textContent = warpOn(s) || bypassOn(s) ? "No check ran yet." : "Turn WARP or the bypass on to check these.";
+  if (!h) via.textContent = warpOn(s) || bypassOn(s) ? "No check ran yet. Tap refresh." : "Turn WARP or the bypass on to check these.";
   else {
-    const when = h.at ? new Date(h.at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+    const when = h.at ? new Date(h.at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "";
     const route = h.route && h.route.startsWith("interface:")
       ? `WARP (${h.route.slice("interface:".length)})`
       : h.route;
     via.textContent = `Checked ${when} via ${route}`;
   }
-  $("refresh").disabled = busy || offline(s);
+  const refreshBusy = stBusyFor(s, "health");
+  $("refresh").disabled = busy || offline(s) || !h && !warpOn(s) && !bypassOn(s);
+  $("check-busy").hidden = !refreshBusy;
+  if (refreshBusy) $("check-busy").innerHTML = ring("small");
+  else $("check-busy").replaceChildren();
+}
+
+function stBusyFor(s, which) {
+  const st = s.state;
+  if (which === "health") return st.health_running === true;
+  return false;
 }
 
 // ---------------------------------------------------------------- render
 
 let lastHeight = 0;
 function fitWindow() {
-  // The panel is as tall as its content (the desktop apps do the same), capped so a small
-  // screen scrolls instead of opening a window taller than the work area.
   requestAnimationFrame(() => {
     const root = $("root");
-    const h = Math.max(300, Math.min((root ? root.getBoundingClientRect().height : 0) + 14, 1000));
+    const h = Math.max(300, Math.min((root ? root.getBoundingClientRect().height : 0) + 14, 1100));
     if (Math.abs(h - lastHeight) < 6) return;
     lastHeight = h;
     invoke("resize_panel", { height: h }).catch(() => {});
@@ -370,18 +436,14 @@ async function refresh() {
   try {
     const s = await invoke("status");
     lastError = null;
-    if (s.state.phase === "starting" && s.state.mode === "warp") {
-      try {
-        const events = await invoke("progress");
-        progress = events || progress;
-      } catch (_) { /* progress is best effort */ }
-    } else {
-      progress = null;
-    }
     render(s);
   } catch (e) {
+    lastError = String(e);
+    $("orb").className = "orb error";
+    $("orb-glyph").innerHTML = ICON.cloudBang;
     swap($("headline"), "Splitwire's daemon isn't running");
     swap($("subline"), String(e));
+    $("warp-live").hidden = true;
   }
 }
 
@@ -411,9 +473,11 @@ document.addEventListener("click", (e) => {
   const name = action.dataset.action;
   if (name === "start-warp") startWarp();
   else if (name === "start-bypass") startBypass();
+  else if (name === "warp-stop") stopWarp();
   else if (name === "register") act(() => invoke("register"));
   else if (name === "recheck") refresh();
   else if (name === "settings") invoke("open_settings").catch(console.error);
+  else if (name === "diagnostics") invoke("open_logs").catch(console.error);
   else if (name === "open-pac" && S && S.state.pac_url) invoke("open_url", { url: S.state.pac_url }).catch(console.error);
   else if (name === "copy-socks" && S) navigator.clipboard.writeText(S.state.socks_proxy || "");
 });
@@ -426,7 +490,6 @@ $("sites-head").addEventListener("click", () => {
   fitWindow();
 });
 $("refresh").addEventListener("click", () => act(() => invoke("health")));
-$("warp-stop").addEventListener("click", stopWarp);
 $("refresh").innerHTML = ICON.refresh;
 $("chevron").innerHTML = ICON.chevron;
 $("orb-glyph").innerHTML = ICON.cloud;
@@ -436,10 +499,9 @@ for (const [action, icon] of [["help", ICON.help], ["settings", ICON.gear], ["lo
 }
 
 document.querySelector("[data-action='help']").addEventListener("click", () => {
-  invoke("open_url", { url: "https://github.com/Ekonop/Splitwire/blob/feat/linux-support/LINUX_PORT.md" })
-    .catch(console.error);
+  invoke("open_url", { url: "https://github.com/Ekonop/Splitwire/blob/feat/linux-support/LINUX_PORT.md" }).catch(console.error);
 });
-document.querySelector("[data-action='log']").addEventListener("click", () => invoke("open_log_dir").catch(console.error));
+document.querySelector("[data-action='log']").addEventListener("click", () => invoke("open_logs").catch(console.error));
 document.querySelector("[data-action='quit']").addEventListener("click", () => invoke("quit"));
 
 document.addEventListener("keydown", (e) => {
@@ -454,5 +516,11 @@ document.addEventListener("keydown", (e) => {
 });
 
 listen("splitwire://changed", refresh).catch(console.error);
-setInterval(refresh, 2000);
+listen("splitwire://error", (msg) => {
+  if (msg) {
+    lastError = String(msg);
+    refresh();
+  }
+}).catch(console.error);
+setInterval(refresh, 1500);
 refresh();

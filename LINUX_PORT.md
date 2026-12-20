@@ -25,10 +25,41 @@ linux/core/             Linux engine (no UI toolkit linked)
   engine.rs             Start/stop state machine, settings, events
   daemon.rs             Newline-JSON Unix socket API
 linux/cli/              splitwire-cli (headless)
-linux/app/              splitwire-tray (Tauri 2 tray + panel)
+linux/app/              splitwire-tray (Tauri 2 tray + panel, settings, logs window)
 linux/install.sh        User-local installer and systemd --user unit
 linux/tests/teardown.sh SIGTERM teardown integration test
 ```
+
+## Desktop app
+
+`splitwire-tray` mirrors the macOS and Windows clients instead of shipping a reduced
+Linux-only panel:
+
+- **Tray menu**: live state line and icon, turn WARP on/off, turn SNI bypass on/off,
+  stop everything, check test sites now, open Logs & diagnostics, export diagnostics,
+  Settings, Quit. Left-click opens the panel.
+- **Panel**: the same split card as upstream with WARP and ByeDPI independent switches
+  (both can run together). While WARP connects it shows `Trying other addresses: X of N`
+  and the remaining estimate, the current endpoint, and the account's protocol. The
+  one-time WARP setup card covers the hotspot hand-off and offers **Register WARP**,
+  **Check again**, and **Diagnostics**. Failed WARP and bypass starts keep their
+  problem details and a **Try again** action. Test sites are shown as rows with
+  open / blocked verdicts (over SNI reset or IP timeout) and that check never leaks outside
+  the tunnel.
+- **Settings**: General (launch at login, desktop proxy, bypass proxy mode PAC/SOCKS,
+  gateway listener bind, SOCKS and PAC ports, bypass scope), Test Sites, Sites, WARP and
+  hotspot options (exclude LAN from split tunnel, endpoint search, prefer WireGuard,
+  health interval), Advanced flags and override endpoint, and Diagnostics/reset (open
+  logs, export bundle, probe endpoints, cleanup, restore defaults).
+- **Logs & diagnostics window**: Report, daemon and ByeDPI tabs, copy, export, auto
+  refresh. The text report is built by the daemon so the UI, CLI and other consumers see
+  the same facts.
+
+Hotspot-facing settings: `lan_bind` pins the PAC/SOCKS listeners to the gateway address
+(e.g. `10.42.0.1`) instead of loopback so clients can use the proxy without exposing it
+on the WAN; `exclude_lan` adds the gateway subnet to WARP's split tunnel. The daemon never
+edits firewall/NAT tables: hotspot managers own policy routing and NAT for their clients.
+The CLI exposes the same surface for headless use:
 
 The Windows client now depends on `shared/` by path, so the endpoint list, PAC template
 and probe classifier only exist once. `windows/core/src/{probe,pac}.rs` re-export the
@@ -49,7 +80,25 @@ cargo build --release --manifest-path linux/Cargo.toml -p splitwire-linux-app
 
 `linux/install.sh` automates the user-local install, builds the vendored `ciadpi` from
 `vendor/byedpi`, writes `~/.config/systemd/user/splitwire.service` and, with `--tray`,
-a desktop entry. It never writes outside `$HOME`.
+installs the tray binary with a matching `io.splitwire.linux.desktop` launcher plus the
+brand icon in every hicolor theme size (16–512 px) so KDE/GNOME panels and alt-tab show
+it, and stamps the embedded icon on the panel, settings and logs windows. It never
+writes outside `$HOME`.
+
+```sh
+splitwire-cli start --mode warp|bypass|both
+splitwire-cli stop [--mode warp|bypass]
+splitwire-cli status --json
+splitwire-cli health --json
+splitwire-cli probe [--limit N]       # TCP reachability of WARP candidates, reports honest limits
+splitwire-cli register
+splitwire-cli logs [--tail N]
+splitwire-cli diagnostics [--export]
+splitwire-cli dismiss | reset-settings | cleanup | shutdown
+```
+
+Every command supports `--json`. Read-only commands answer directly; mutating commands
+talk to the daemon (and start it on demand).
 
 ## WARP backend
 

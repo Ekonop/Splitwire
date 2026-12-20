@@ -50,17 +50,35 @@ if [ "$WITH_TRAY" = 1 ]; then
   say "building the tray app (WebKitGTK)"
   ( cd "$ROOT/linux" && cargo build --release -p splitwire-linux-app )
   install -m 0755 "$ROOT/linux/target/release/splitwire-tray" "$BIN/splitwire-tray"
-  install -d "$PREFIX/share/applications"
-  cat > "$PREFIX/share/applications/splitwire.desktop" <<EOF
+  install -d "$PREFIX/share/applications" "$PREFIX/share/icons/hicolor"
+  # Desktop id matches the binary's Wayland app_id (tauri identifier) so panels
+  # (KDE/GNOME) group the window under its launcher and show its taskbar icon.
+  APP_ID="io.splitwire.linux"
+  for spec in 16x16 24x24 32x32 48x48 64x64 128x128 256x256; do
+    size="${spec%x*}"
+    install -d "$PREFIX/share/icons/hicolor/${size}x${size}/apps"
+    install -m 0644 "$ROOT/linux/app/icons/${spec}.png" \
+      "$PREFIX/share/icons/hicolor/${size}x${size}/apps/$APP_ID.png"
+  done
+  install -d "$PREFIX/share/icons/hicolor/512x512/apps"
+  install -m 0644 "$ROOT/linux/app/icons/icon.png" \
+    "$PREFIX/share/icons/hicolor/512x512/apps/$APP_ID.png"
+  rm -f "$PREFIX/share/applications/splitwire.desktop"
+  cat > "$PREFIX/share/applications/$APP_ID.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Splitwire
 Comment=WARP unblocker and SNI bypass
-Exec=$BIN/splitwire-tray --show
-Icon=splitwire
+Exec="$BIN/splitwire-tray" --show
+Icon=$APP_ID
 Terminal=false
 Categories=Network;Utility;
+StartupNotify=true
+StartupWMClass=$APP_ID
 EOF
+  command -v update-desktop-database >/dev/null && update-desktop-database "$PREFIX/share/applications" >/dev/null 2>&1 || true
+  command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -t "$PREFIX/share/icons/hicolor" >/dev/null 2>&1 || true
+  command -v kbuildsycoca6 >/dev/null && kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
 fi
 
 if [ "$WITH_SERVICE" = 1 ]; then

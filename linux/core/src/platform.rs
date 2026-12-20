@@ -523,7 +523,7 @@ impl Autostart for XdgAutostart {
         }
         let exec = std::env::var("SPLITWIRE_TRAY").unwrap_or_else(|_| "splitwire-tray".to_string());
         let body = format!(
-            "[Desktop Entry]\nType=Application\nName=Splitwire\nComment=DPI bypass and WARP unblocker\nExec={exec} --hidden\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
+            "[Desktop Entry]\nType=Application\nName=Splitwire\nComment=DPI bypass and WARP unblocker\nExec={exec} --hidden\nIcon=io.splitwire.linux\nStartupWMClass=io.splitwire.linux\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
         );
         std::fs::write(&path, body).map_err(|e| e.to_string())?;
         Ok(path)

@@ -252,10 +252,20 @@ Splitwire on Linux provides a headless CLI/daemon (`splitwire-cli`) and a Tauri 
 3. Use `splitwire-tray` from your desktop/tray, or drive it from the terminal:
 
    ```bash
-   splitwire-cli start --mode warp
-   splitwire-cli start --mode bypass
+   splitwire-cli start --mode warp      # or bypass, or both
    splitwire-cli status --json
+   splitwire-cli probe                  # TCP reachability of the WARP endpoints
+   splitwire-cli logs --tail 100        # daemon + ByeDPI logs
+   splitwire-cli diagnostics --export   # plain-text support bundle
+   splitwire-cli cleanup                # force-restore after a crash
    ```
+
+The tray app has the same split panel and settings window as the macOS and Windows clients:
+live endpoint-search progress and phase, one-time WARP setup guidance (including the
+hotspot hand-off), per-site health checks, General/Test Sites/Sites settings, listener and
+hotspot options, and a three-tab Logs & diagnostics window with copy and export. The panel
+and settings window work with WARP, ByeDPI, or both running together. On headless or
+unsupported setups desktop proxy changes are skipped and the PAC/SOCKS endpoints are shown.
 
 ### On a Mac
 

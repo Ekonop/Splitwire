@@ -22,13 +22,19 @@ splitwire-cli 0.3.0 — Linux port of Splitwire
 
 USAGE:
   splitwire-cli status [--json]
-  splitwire-cli start --mode warp|bypass [--json]
-  splitwire-cli stop [--json]
+  splitwire-cli start --mode warp|bypass|both [--json]
+  splitwire-cli stop [--mode warp|bypass] [--json]
   splitwire-cli probe [--limit N] [--json]
   splitwire-cli health [--json]
   splitwire-cli register
   splitwire-cli set <key> <value>
   splitwire-cli events [--json]
+  splitwire-cli logs [--tail N] [--json]
+  splitwire-cli diagnostics [--export] [--json]
+  splitwire-cli dismiss          # clear the last problem notice
+  splitwire-cli reset-settings   # restore defaults while stopped
+  splitwire-cli cleanup          # force-restore proxy/routes/processes
+  splitwire-cli shutdown         # stop everything and stop the daemon
   splitwire-cli daemon [--foreground]
   splitwire-cli watch            # stream events as JSON lines
 
@@ -104,10 +110,35 @@ fn run(argv: &[String]) -> Result<(), Exit> {
                     let limit = flag_value(argv, "--limit")
                         .and_then(|v| v.parse().ok())
                         .unwrap_or(16);
-                    emit(engine.probe(limit, 1500), json_out, |_| {
-                        println!("probe results (TCP only) printed as JSON with --json")
-                    })
+                    emit(engine.probe(limit, 1500), json_out, render_probe)
                 }
+                "logs" => {
+                    let engine = Engine::new(paths)?;
+                    let tail = flag_value(argv, "--tail")
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(200);
+                    emit(engine.logs(tail), json_out, render_logs)
+                }
+                "diagnostics" => {
+                    let engine = Engine::new(paths)?;
+                    if argv.iter().any(|a| a == "--export") {
+                        let data = engine.export_diagnostics()?;
+                        if json_out {
+                            println!("{}", serde_json::to_string_pretty(&data).unwrap());
+                        } else {
+                            println!("{}", data["path"].as_str().unwrap_or(""));
+                        }
+                    } else {
+                        let data = json!({ "text": engine.diagnostics_text() });
+                        if json_out {
+                            println!("{}", serde_json::to_string_pretty(&data).unwrap());
+                        } else {
+                            print!("{}", data["text"].as_str().unwrap_or(""));
+                        }
+                    }
+                    Ok(())
+                }
+                "set" if daemon_running(&paths) => via_daemon(&paths, argv, json_out),
                 "set" => {
                     let engine = Engine::new(paths)?;
                     let key = argv
@@ -121,6 +152,9 @@ fn run(argv: &[String]) -> Result<(), Exit> {
                     let data = engine.set(key, value)?;
                     emit(data, json_out, |_| println!("ok"))
                 }
+                "shutdown" if !daemon_running(&paths) => {
+                    emit(json!({"stopped": true, "daemon": false}), json_out, |_| println!("ok"))
+                }
                 "events" => {
                     let engine = Engine::new(paths)?;
                     emit(
@@ -129,7 +163,7 @@ fn run(argv: &[String]) -> Result<(), Exit> {
                         |_| println!("no events"),
                     )
                 }
-                "start" | "stop" | "register" => {
+                "start" | "stop" | "register" | "dismiss" | "reset-settings" | "cleanup" | "shutdown" => {
                     ensure_daemon(&paths)?;
                     via_daemon(&paths, argv, json_out)
                 }
@@ -191,6 +225,21 @@ fn via_daemon(paths: &LinuxPaths, argv: &[String], json_out: bool) -> Result<(),
         "health" => json!({"cmd":"health"}),
         "register" => json!({"cmd":"register"}),
         "events" => json!({"cmd":"events"}),
+        "dismiss" => json!({"cmd":"dismiss"}),
+        "reset-settings" => json!({"cmd":"reset_settings"}),
+        "cleanup" => json!({"cmd":"cleanup"}),
+        "shutdown" => json!({"cmd":"shutdown"}),
+        "logs" => json!({
+            "cmd":"logs",
+            "tail": flag_value(argv, "--tail").and_then(|v| v.parse::<u32>().ok()),
+        }),
+        "diagnostics" => {
+            if argv.iter().any(|a| a == "--export") {
+                json!({"cmd":"export_diagnostics"})
+            } else {
+                json!({"cmd":"diagnostics"})
+            }
+        }
         "probe" => {
             json!({"cmd":"probe","limit": flag_value(argv, "--limit").and_then(|v| v.parse::<usize>().ok())})
         }
@@ -218,9 +267,21 @@ fn via_daemon(paths: &LinuxPaths, argv: &[String], json_out: bool) -> Result<(),
     } else if cmd == "status" {
         emit(data, json_out, render_status)
     } else if cmd == "probe" {
-        emit(data, json_out, |_| {
-            println!("probe results printed as JSON with --json")
-        })
+        emit(data, json_out, render_probe)
+    } else if cmd == "logs" {
+        emit(data, json_out, render_logs)
+    } else if cmd == "diagnostics" {
+        if json_out {
+            println!("{}", serde_json::to_string_pretty(&data).unwrap());
+        } else if argv.iter().any(|a| a == "--export") {
+            println!("{}", data["path"].as_str().unwrap_or(""));
+        } else {
+            print!("{}", data["text"].as_str().unwrap_or(""));
+        }
+        Ok(())
+    } else if cmd == "export_diagnostics" || cmd == "export-diagnostics" {
+        println!("{}", data["path"].as_str().unwrap_or(""));
+        Ok(())
     } else if json_out {
         println!("{}", serde_json::to_string_pretty(&data).unwrap());
         Ok(())
@@ -333,10 +394,19 @@ fn render_status(v: &Value) {
             h["sites"].as_array().map(|a| a.len()).unwrap_or(0)
         );
     }
+    if let Some(p) = s["warp_progress"].as_object() {
+        if let Some(msg) = p["message"].as_str() {
+            println!("  progress           {msg}");
+        }
+    }
     if let Some(e) = s["error"].as_object() {
         println!("  error              {}: {}", e["code"], e["message"]);
         if let Some(hint) = e["hint"].as_str() {
             println!("                     {hint}");
+        }
+    } else if let Some(p) = v["problem"].as_object() {
+        if let Some(msg) = p["message"].as_str() {
+            println!("  note               {msg}");
         }
     }
     let warp = &v["warp"];
@@ -352,6 +422,42 @@ fn render_status(v: &Value) {
             "  note               warp-svc is {}",
             warp["daemon_state"].as_str().unwrap_or("inactive")
         );
+    }
+}
+
+fn render_probe(v: &Value) {
+    if let Some(arr) = v["candidates"].as_array() {
+        for c in arr {
+            let ep = c["endpoint"].as_str().unwrap_or("?");
+            if c["reachable"].as_bool() == Some(true) {
+                println!("reachable  {ep}  ({} ms)", c["ms"].as_u64().unwrap_or(0));
+            } else {
+                println!("timeout    {ep}  ({} ms)", c["ms"].as_u64().unwrap_or(0));
+            }
+        }
+    }
+    if let Some(note) = v["note"].as_str() {
+        println!("{note}");
+    }
+}
+
+fn render_logs(v: &Value) {
+    if let Some(arr) = v["logs"].as_array() {
+        for l in arr {
+            println!("== {} ({}) ==", l["name"].as_str().unwrap_or("?"), l["path"].as_str().unwrap_or("?"));
+            let text = l["text"].as_str().unwrap_or("");
+            if text.is_empty() {
+                println!("(empty)");
+            } else {
+                println!("{text}");
+            }
+        }
+    }
+    if let Some(ev) = v["events"].as_array() {
+        println!("== recent events ==");
+        for e in ev.iter().rev().take(30).rev() {
+            println!("#{} {} [{}] {}", e["seq"], e["at"], e["kind"].as_str().unwrap_or(""), e["message"].as_str().unwrap_or(""));
+        }
     }
 }
 
