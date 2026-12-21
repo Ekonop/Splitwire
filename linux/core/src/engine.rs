@@ -250,7 +250,8 @@ impl Engine {
         }
         let bind = st.bind.as_deref().unwrap_or("127.0.0.1");
         let ciadpi_running = self.ciadpi.lock().map(|c| c.is_some()).unwrap_or(false)
-            || (matches!(st.bypass_phase, Phase::On) && byedpi::port_listening_on(bind, st.socks_port));
+            || (matches!(st.bypass_phase, Phase::On)
+                && byedpi::port_listening_on(bind, st.socks_port));
         let settings = self.settings();
         let defaults = Settings::default();
         let lan_range = if settings.exclude_lan {
@@ -521,11 +522,26 @@ impl Engine {
             // Record the terminal state of the hunt even when it failed, for the panel's
             // "tried N of M" copy.
             let outcome_end = match &outcome.end {
-                SearchEnd::Connected => ("connected", format!("Connected through {}", outcome.endpoint.clone().unwrap_or_default())),
+                SearchEnd::Connected => (
+                    "connected",
+                    format!(
+                        "Connected through {}",
+                        outcome.endpoint.clone().unwrap_or_default()
+                    ),
+                ),
                 SearchEnd::Stopped => ("stopped", "The endpoint search was stopped".into()),
                 SearchEnd::Refused(e) => ("failed", format!("Endpoint search refused: {e}")),
-                SearchEnd::DialsMasque(p) => ("failed", format!("WARP asked for {} instead of WireGuard", p.clone().unwrap_or_else(|| "MASQUE".into()))),
-                SearchEnd::NoneWorked(n) => ("failed", format!("None of the {n} candidate endpoints completed a WireGuard handshake")),
+                SearchEnd::DialsMasque(p) => (
+                    "failed",
+                    format!(
+                        "WARP asked for {} instead of WireGuard",
+                        p.clone().unwrap_or_else(|| "MASQUE".into())
+                    ),
+                ),
+                SearchEnd::NoneWorked(n) => (
+                    "failed",
+                    format!("None of the {n} candidate endpoints completed a WireGuard handshake"),
+                ),
             };
             let _ = self.mutate_state(|s| {
                 let (tried, total) = s
@@ -788,7 +804,15 @@ impl Engine {
             }
         });
         self.save_state();
-        self.bus.publish("phase", if st.phase == Phase::Off { "off" } else { "updated" }, st);
+        self.bus.publish(
+            "phase",
+            if st.phase == Phase::Off {
+                "off"
+            } else {
+                "updated"
+            },
+            st,
+        );
         Ok(self.status())
     }
 
@@ -953,9 +977,13 @@ impl Engine {
                     }
                     let st = state.lock().unwrap_or_else(|e| e.into_inner()).clone();
                     let bypass_on = st.bypass_phase == Phase::On
-                        || (st.bypass_phase == Phase::Off && st.mode == "bypass" && st.phase == Phase::On);
+                        || (st.bypass_phase == Phase::Off
+                            && st.mode == "bypass"
+                            && st.phase == Phase::On);
                     let warp_on = st.warp_phase == Phase::On
-                        || (st.warp_phase == Phase::Off && st.mode == "warp" && st.phase == Phase::On);
+                        || (st.warp_phase == Phase::Off
+                            && st.mode == "warp"
+                            && st.phase == Phase::On);
                     let route = if bypass_on {
                         match st.bind.as_deref() {
                             Some(host) if host != "127.0.0.1" => {
@@ -1129,14 +1157,18 @@ impl Engine {
             s.recompute_overall();
         });
         self.save_state();
-        self.bus.publish("dismissed", "dismissed the last problem", st);
+        self.bus
+            .publish("dismissed", "dismissed the last problem", st);
         self.status()
     }
 
     /// Restores every configurable setting to its default. Refuses while something is on,
     /// because changing listener ports or flags under a live tunnel is not reversible in place.
     pub fn reset_settings(&self) -> Result<Value> {
-        if matches!(self.state().phase, Phase::On | Phase::Starting | Phase::Stopping) {
+        if matches!(
+            self.state().phase,
+            Phase::On | Phase::Starting | Phase::Stopping
+        ) {
             return Err(Error::new(
                 codes::BUSY,
                 "stop WARP and the bypass before resetting settings",
@@ -1210,7 +1242,10 @@ impl Engine {
         out.push_str("\n--- status JSON ---\n");
         out.push_str(&serde_json::to_string_pretty(&status).unwrap_or_default());
         out.push_str("\n\n--- nftables hotspot table (hotspot-hub) ---\n");
-        out.push_str(&serde_json::to_string_pretty(&diagnostics::nft_table("hotspot_splitwire")).unwrap_or_default());
+        out.push_str(
+            &serde_json::to_string_pretty(&diagnostics::nft_table("hotspot_splitwire"))
+                .unwrap_or_default(),
+        );
         out.push_str("\n\n--- in-memory events ---\n");
         if let Some(events) = logs.get("events").and_then(|v| v.as_array()) {
             for e in events {
@@ -1226,7 +1261,11 @@ impl Engine {
         out.push_str("\n--- daemon log (tail 200) ---\n");
         if let Some(arr) = logs.get("logs").and_then(|v| v.as_array()) {
             for l in arr {
-                out.push_str(&format!("\n[{}] {}\n", l.get("name").and_then(|v| v.as_str()).unwrap_or(""), l.get("text").and_then(|v| v.as_str()).unwrap_or("")));
+                out.push_str(&format!(
+                    "\n[{}] {}\n",
+                    l.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+                    l.get("text").and_then(|v| v.as_str()).unwrap_or("")
+                ));
             }
         }
         out
@@ -1289,7 +1328,11 @@ impl Engine {
             s.recompute_overall();
         });
         self.save_state();
-        self.bus.publish("cleanup", "restored routes, proxy settings and processes", st);
+        self.bus.publish(
+            "cleanup",
+            "restored routes, proxy settings and processes",
+            st,
+        );
         Ok(self.status())
     }
 

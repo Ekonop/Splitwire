@@ -195,7 +195,7 @@ Measured on the development machine (CachyOS, KDE Wayland, Cloudflare WARP
 | Check | Result |
 | --- | --- |
 | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| `cargo test --workspace` (linux) / shared | 23 + 16 passing |
+| `cargo test --workspace` (linux) / shared | 24 + 16 passing |
 | bypass start, PAC + SOCKS probe of normal sites | 200 through `socks5h://` |
 | direct probe of the blocked test sites | TLS reset / timeout (IP-level block) |
 | WARP endpoint hunt (MASQUE registration) | 16 candidates tried, no WireGuard handshake, `no_endpoint`, previous override restored |
@@ -223,3 +223,37 @@ The engine detects the P-256 key, forces WireGuard mode and calls
   working bypass by classifying the failure instead of claiming success.
 - Policy routing/NAT for hotspot clients belongs to the hotspot manager, not to
   Splitwire; the CLI deliberately does not edit firewall tables.
+- There is no prebuilt package yet: `linux/install.sh` is a user-local source install.
+  A distro package can wrap the same binaries, systemd user unit, icons, and desktop file.
+
+## Kernel WireGuard (`wgcf`) fallback: design
+
+`cloudflare-warp` is the supported backend. Some kernels, containers, or distro builds
+cannot run `warp-svc` alongside a routed hotspot. The fallback keeps the same endpoint
+hunter and the same `WarpService` surface, but replaces only the tunnel backend:
+
+1. **Detection.** If `warp-cli` is missing, `warp-svc` is inactive, or the user selects
+   `WARP_BACKEND=wgcf`, the engine checks for `wgcf` and `wg-quick`. Missing tools return
+   `wgcf_not_installed` with the upstream install hint instead of a generic failure.
+2. **Registration.** `wgcf register --accept-tos` creates `wgcf-account.toml` under
+   `$XDG_CONFIG_HOME/splitwire/wgcf/`. `wgcf generate` writes a profile template. The
+   device key and address are reused across starts, exactly like WARP's saved key.
+3. **Endpoint hunt.** The existing `188.114.96.0/22` prober is unchanged. For each
+   candidate, the engine rewrites `Endpoint = <ip>:<port>` in the generated profile and
+   calls the privileged helper `wg-quick up <profile>`, waits for a handshake, and calls
+   `wg-quick down <profile>` on failure. Progress is the same `Trying other addresses:
+   X of N` event; the winning endpoint is persisted in state.
+4. **Privilege boundary.** `wg-quick` needs root. A single polkit-backed helper
+   (`splitwire-wg-helper`) owns only `up`, `down`, and `status` for profiles under the
+   Splitwire config directory. The user-facing CLI never runs arbitrary commands as root.
+5. **MTU and routing.** The profile sets `MTU = 1280`. `wg-quick` installs the default
+   route; the hotspot manager still owns NAT/MSS clamping and must exclude the hotspot
+   LAN, exactly as it does for `CloudflareWARP`. The helper removes the interface and
+   its routes on `down`, including after a crash (systemd unit `ExecStopPost`).
+6. **Health checks.** They stay identical: probe through the `wgcf` interface name
+   (`wg0` by default) or the local SOCKS listener. No probe goes over the uplink.
+
+This is deliberately a backend seam, not a second product: `warp.rs` keeps one state
+machine and swaps only the four operations `ensure_registered`, `set_endpoint`,
+`connect`, and `disconnect`. It is documented rather than enabled by default because
+`warp-svc` is the path Cloudflare supports and the one verified end-to-end here.

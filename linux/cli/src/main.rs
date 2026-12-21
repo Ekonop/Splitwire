@@ -153,7 +153,9 @@ fn run(argv: &[String]) -> Result<(), Exit> {
                     emit(data, json_out, |_| println!("ok"))
                 }
                 "shutdown" if !daemon_running(&paths) => {
-                    emit(json!({"stopped": true, "daemon": false}), json_out, |_| println!("ok"))
+                    emit(json!({"stopped": true, "daemon": false}), json_out, |_| {
+                        println!("ok")
+                    })
                 }
                 "events" => {
                     let engine = Engine::new(paths)?;
@@ -163,7 +165,8 @@ fn run(argv: &[String]) -> Result<(), Exit> {
                         |_| println!("no events"),
                     )
                 }
-                "start" | "stop" | "register" | "dismiss" | "reset-settings" | "cleanup" | "shutdown" => {
+                "start" | "stop" | "register" | "dismiss" | "reset-settings" | "cleanup"
+                | "shutdown" => {
                     ensure_daemon(&paths)?;
                     via_daemon(&paths, argv, json_out)
                 }
@@ -444,7 +447,11 @@ fn render_probe(v: &Value) {
 fn render_logs(v: &Value) {
     if let Some(arr) = v["logs"].as_array() {
         for l in arr {
-            println!("== {} ({}) ==", l["name"].as_str().unwrap_or("?"), l["path"].as_str().unwrap_or("?"));
+            println!(
+                "== {} ({}) ==",
+                l["name"].as_str().unwrap_or("?"),
+                l["path"].as_str().unwrap_or("?")
+            );
             let text = l["text"].as_str().unwrap_or("");
             if text.is_empty() {
                 println!("(empty)");
@@ -456,7 +463,13 @@ fn render_logs(v: &Value) {
     if let Some(ev) = v["events"].as_array() {
         println!("== recent events ==");
         for e in ev.iter().rev().take(30).rev() {
-            println!("#{} {} [{}] {}", e["seq"], e["at"], e["kind"].as_str().unwrap_or(""), e["message"].as_str().unwrap_or(""));
+            println!(
+                "#{} {} [{}] {}",
+                e["seq"],
+                e["at"],
+                e["kind"].as_str().unwrap_or(""),
+                e["message"].as_str().unwrap_or("")
+            );
         }
     }
 }

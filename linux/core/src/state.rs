@@ -87,8 +87,14 @@ impl RuntimeState {
 
     /// Recomputes the aggregate `mode` and `phase` from `warp_phase` and `bypass_phase`.
     pub fn recompute_overall(&mut self) {
-        let w_active = matches!(self.warp_phase, Phase::On | Phase::Starting | Phase::Stopping);
-        let b_active = matches!(self.bypass_phase, Phase::On | Phase::Starting | Phase::Stopping);
+        let w_active = matches!(
+            self.warp_phase,
+            Phase::On | Phase::Starting | Phase::Stopping
+        );
+        let b_active = matches!(
+            self.bypass_phase,
+            Phase::On | Phase::Starting | Phase::Stopping
+        );
         self.mode = match (w_active, b_active) {
             (true, true) => "both".into(),
             (true, false) => "warp".into(),

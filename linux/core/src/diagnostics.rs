@@ -29,7 +29,9 @@ pub fn desktop() -> String {
 }
 
 pub fn is_wsl() -> bool {
-    read_trim("/proc/version").to_lowercase().contains("microsoft")
+    read_trim("/proc/version")
+        .to_lowercase()
+        .contains("microsoft")
 }
 
 pub fn is_container() -> bool {
@@ -55,7 +57,10 @@ pub fn default_route_interface() -> Option<String> {
 
 /// `ip -4 -o addr show scope global`: one `{interface, address}` per assigned IPv4 address.
 pub fn ipv4_addresses() -> Vec<Value> {
-    let out = match Command::new("ip").args(["-4", "-o", "addr", "show", "scope", "global"]).output() {
+    let out = match Command::new("ip")
+        .args(["-4", "-o", "addr", "show", "scope", "global"])
+        .output()
+    {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).to_string(),
         _ => return Vec::new(),
     };
@@ -135,7 +140,9 @@ pub fn network(warp: &WarpReport, lan_range: Option<String>, lan_bind: Option<St
 
 /// Best-effort probe of firewall state; never errors, missing tools yield `available:false`.
 pub fn nft_table(table: &str) -> Value {
-    let out = Command::new("nft").args(["list", "table", "inet", table]).output();
+    let out = Command::new("nft")
+        .args(["list", "table", "inet", table])
+        .output();
     match out {
         Ok(o) if o.status.success() => json!({
             "available": true,

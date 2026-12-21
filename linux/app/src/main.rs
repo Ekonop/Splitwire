@@ -211,23 +211,13 @@ async fn set(state: State<'_, Arc<AppState>>, key: String, value: Value) -> CmdR
 
 #[tauri::command]
 async fn dismiss(app: AppHandle, state: State<'_, Arc<AppState>>) -> CmdResult {
-    run_bg(
-        app,
-        state.paths.clone(),
-        json!({ "cmd": "dismiss" }),
-        true,
-    );
+    run_bg(app, state.paths.clone(), json!({ "cmd": "dismiss" }), true);
     Ok(json!({ "accepted": true }))
 }
 
 #[tauri::command]
 async fn cleanup(app: AppHandle, state: State<'_, Arc<AppState>>) -> CmdResult {
-    run_bg(
-        app,
-        state.paths.clone(),
-        json!({ "cmd": "cleanup" }),
-        true,
-    );
+    run_bg(app, state.paths.clone(), json!({ "cmd": "cleanup" }), true);
     Ok(json!({ "accepted": true }))
 }
 
@@ -468,7 +458,11 @@ fn tray_actions(app: &AppHandle, id: &str) {
                     return;
                 }
                 let status = call(&paths, json!({ "cmd": "status" })).ok();
-                let st = status.as_ref().map(|s| &s["state"]).cloned().unwrap_or(Value::Null);
+                let st = status
+                    .as_ref()
+                    .map(|s| &s["state"])
+                    .cloned()
+                    .unwrap_or(Value::Null);
                 let active = match mode.as_str() {
                     "warp" => matches!(st["warp_phase"].as_str(), Some("on") | Some("starting")),
                     _ => matches!(st["bypass_phase"].as_str(), Some("on") | Some("starting")),
@@ -551,10 +545,7 @@ fn tray_summary(s: &Value) -> (String, &'static str) {
     if bypass_on {
         let port = st["socks_port"].as_u64().unwrap_or(1080);
         let bind = st["bind"].as_str().unwrap_or("127.0.0.1");
-        return (
-            format!("SNI bypass on · {bind}:{port}"),
-            "tray-partial.png",
-        );
+        return (format!("SNI bypass on · {bind}:{port}"), "tray-partial.png");
     }
     if wp == "failed" {
         let msg = problem["message"].as_str().unwrap_or("WARP failed");
@@ -619,7 +610,9 @@ fn update_tray(app: &AppHandle, status: Option<&Value>) {
     let _ = t.warp.set_enabled(has_daemon && !stopping);
     let _ = t.bypass.set_text(bypass_label);
     let _ = t.bypass.set_enabled(has_daemon && !stopping);
-    let _ = t.stop_all.set_enabled(has_daemon && (warp_active || bypass_active));
+    let _ = t
+        .stop_all
+        .set_enabled(has_daemon && (warp_active || bypass_active));
     let _ = t
         .health
         .set_enabled(has_daemon && (wp == "on" || bp == "on"));
@@ -648,9 +641,7 @@ fn main() {
     tauri::Builder::default()
         .setup(|app| {
             let paths = LinuxPaths::discover();
-            paths
-                .ensure()
-                .map_err(Box::<dyn std::error::Error>::from)?;
+            paths.ensure().map_err(Box::<dyn std::error::Error>::from)?;
             app.manage(Arc::new(AppState {
                 paths: paths.clone(),
                 tray: Mutex::new(None),
@@ -681,8 +672,13 @@ fn main() {
             let health =
                 MenuItem::with_id(app, "health", "Check test sites now", false, None::<&str>)?;
             let logs = MenuItem::with_id(app, "logs", "Logs & diagnostics…", true, None::<&str>)?;
-            let diagnostics =
-                MenuItem::with_id(app, "diagnostics", "Export diagnostics…", true, None::<&str>)?;
+            let diagnostics = MenuItem::with_id(
+                app,
+                "diagnostics",
+                "Export diagnostics…",
+                true,
+                None::<&str>,
+            )?;
             let settings = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
             let sep3 = PredefinedMenuItem::separator(app)?;
             let quit = MenuItem::with_id(app, "quit", "Quit Splitwire", true, None::<&str>)?;
