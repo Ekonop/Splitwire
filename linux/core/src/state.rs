@@ -68,6 +68,7 @@ pub struct RuntimeState {
     pub warp_error: Option<ApiError>,
     pub bypass_error: Option<ApiError>,
     pub warp_progress: Option<WarpProgress>,
+    pub warp_route: Option<crate::warp::Route>,
     pub health: Option<HealthReport>,
     pub updated_at: u64,
 }
@@ -149,6 +150,7 @@ impl Default for RuntimeState {
             bypass_error: None,
             warp_progress: None,
             health: None,
+            warp_route: None,
             updated_at: 0,
         }
     }

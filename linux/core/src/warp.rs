@@ -16,7 +16,7 @@ use splitwire_shared::warp_endpoints::{
     candidates, full_tunnel, is_connected, parse_endpoint, parse_mode, parse_protocol,
     parse_registration, parse_status, Registration,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -364,6 +364,455 @@ pub struct SearchOutcome {
     pub tried: usize,
 }
 
+// -- The route WARP lands on -------------------------------------------------------------------
+//
+// Ported from upstream `windows/core/src/warp.rs`: after a connect with an endpoint override,
+// time the tunnel, and while the route is slower than one already seen, switch the endpoint
+// away and straight back and reconnect. The endpoint the user chose stays.
+
+/// Connects WARP makes at most to find a fast route (the first included).
+pub const ROUTE_TRIES: usize = 8;
+const ROUTE_SAMPLES: usize = 3;
+const ROUTE_BUDGET: Duration = Duration::from_secs(60);
+const ROUTE_MEMORY_S: u64 = 24 * 3600;
+const NEAR_MS: u32 = 50;
+const FORGET_AFTER: usize = 5;
+
+/// The tunnel's round trip and the Cloudflare city it exits in ("SIN").
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct Route {
+    pub ms: u32,
+    pub colo: Option<String>,
+}
+
+/// The city in a Cloudflare reply: the suffix of its "CF-RAY: ...-SIN" header, else the
+/// "colo=" line of /cdn-cgi/trace.
+fn parse_colo(reply: &str) -> Option<String> {
+    let ray = reply.lines().find_map(|l| {
+        let (name, value) = l.split_once(':')?;
+        name.trim()
+            .eq_ignore_ascii_case("cf-ray")
+            .then(|| value.trim().rsplit_once('-').map(|(_, c)| c.to_string()))?
+    });
+    ray.or_else(|| {
+        reply
+            .lines()
+            .find_map(|l| l.strip_prefix("colo="))
+            .map(|c| c.trim().to_string())
+    })
+    .filter(|c| !c.is_empty() && c.len() <= 5 && c.chars().all(|ch| ch.is_ascii_alphanumeric()))
+}
+
+/// Times the route WARP is on now: None if Cloudflare's edge can't be reached through it.
+pub fn measure_route() -> Option<Route> {
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpStream};
+    let addr: SocketAddr = "1.1.1.1:80".parse().ok()?;
+    let timeout = Duration::from_secs(3);
+    let mut best: Option<Duration> = None;
+    let mut colo = None;
+    std::thread::sleep(Duration::from_millis(500));
+    for i in 0..6 {
+        let started = std::time::Instant::now();
+        let Ok(mut s) = TcpStream::connect_timeout(&addr, timeout) else {
+            continue;
+        };
+        let took = started.elapsed();
+        best = Some(best.map_or(took, |b| b.min(took)));
+        if i == 5 || (colo.is_none() && i >= 1) {
+            let _ = s.set_read_timeout(Some(timeout));
+            let _ = s.set_write_timeout(Some(timeout));
+            let req = b"GET /cdn-cgi/trace HTTP/1.1\r\nHost: 1.1.1.1\r\nConnection: close\r\n\r\n";
+            let mut reply = Vec::new();
+            if s.write_all(req).is_ok() {
+                let mut buf = [0u8; 2048];
+                while reply.len() < 8192 {
+                    match s.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => reply.extend_from_slice(&buf[..n]),
+                    }
+                    if reply.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+            }
+            colo = parse_colo(&String::from_utf8_lossy(&reply)).or(colo);
+        }
+    }
+    best.map(|b| Route {
+        ms: u32::try_from(b.as_millis()).unwrap_or(u32::MAX),
+        colo,
+    })
+}
+
+/// As good as the best route seen: within 15 % (and 10 ms, for noise) of its round trip.
+fn as_good(ms: u32, best: u32) -> bool {
+    u64::from(ms) <= u64::from(best) * 115 / 100 + 10
+}
+
+/// The cities seen, each with its fastest round trip, from this run and remembered ones.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct Seen {
+    cities: Vec<(String, u32)>,
+    unknown: Option<u32>,
+    here: Vec<String>,
+}
+
+impl Seen {
+    fn add(&mut self, r: &Route) {
+        let Some(c) = &r.colo else {
+            self.unknown = Some(self.unknown.map_or(r.ms, |u| u.min(r.ms)));
+            return;
+        };
+        match self.cities.iter_mut().find(|(k, _)| k == c) {
+            Some(e) => e.1 = e.1.min(r.ms),
+            None => self.cities.push((c.clone(), r.ms)),
+        }
+        if !self.here.contains(c) {
+            self.here.push(c.clone());
+        }
+    }
+
+    fn best(&self) -> Option<u32> {
+        self.cities.iter().map(|e| e.1).chain(self.unknown).min()
+    }
+
+    fn speed(&self, r: &Route) -> u32 {
+        r.colo
+            .as_ref()
+            .and_then(|c| self.cities.iter().find(|(k, _)| k == c))
+            .map_or(r.ms, |e| e.1)
+    }
+
+    fn drop_unreached(&mut self) {
+        let here = self.here.clone();
+        self.cities.retain(|(k, _)| here.contains(k));
+    }
+
+    fn to_text(&self, now: u64) -> String {
+        let mut t = format!("{now}\n");
+        for (c, ms) in &self.cities {
+            t.push_str(&format!("{c} {ms}\n"));
+        }
+        t
+    }
+
+    fn from_text(text: &str, now: u64) -> Seen {
+        let mut lines = text.lines();
+        let Some(saved) = lines.next().and_then(|l| l.trim().parse::<u64>().ok()) else {
+            return Seen::default();
+        };
+        if saved > now || now - saved > ROUTE_MEMORY_S {
+            return Seen::default();
+        }
+        let cities = lines.filter_map(|l| {
+            let (c, ms) = l.trim().split_once(' ')?;
+            let ok =
+                !c.is_empty() && c.len() <= 5 && c.chars().all(|ch| ch.is_ascii_alphanumeric());
+            ok.then_some((c.to_string(), ms.trim().parse().ok()?))
+        });
+        Seen {
+            cities: cities.collect(),
+            ..Seen::default()
+        }
+    }
+}
+
+fn forget_unreached(draws: usize, stopped: bool) -> bool {
+    !stopped && draws >= FORGET_AFTER
+}
+
+fn route_text(r: &Route) -> String {
+    format!(
+        "{} ms via {}",
+        r.ms,
+        r.colo.as_deref().unwrap_or("an unknown city")
+    )
+}
+
+/// Keep the route of connect `i` (1-based), `r`, already added to `seen`.
+fn keep_route(i: usize, r: &Route, seen: &Seen, best_before: Option<u32>) -> bool {
+    let best = seen.best().unwrap_or(r.ms);
+    let good = as_good(seen.speed(r), best);
+    if r.colo.is_none() {
+        let clearly = best_before.is_some_and(|b| u64::from(r.ms) * 100 <= u64::from(b) * 80);
+        return clearly || (i >= ROUTE_SAMPLES && good);
+    }
+    good && (seen.cities.len() >= 2 || i >= ROUTE_SAMPLES)
+}
+
+/// Like `wait_for`, but takes a plain stop callback so the route code can share it.
+fn wait_until(
+    r: &dyn WarpRunner,
+    want: bool,
+    ticks: usize,
+    tick_ms: u64,
+    stop: &dyn Fn() -> bool,
+) -> bool {
+    for _ in 0..ticks {
+        if stop() {
+            return false;
+        }
+        if is_connected(&status(r)) == want {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(tick_ms));
+    }
+    !stop() && is_connected(&status(r)) == want
+}
+
+/// Reconnects WARP on a new route: off, the endpoint changed to another candidate and straight
+/// back to `endpoint` (WARP then takes a new local port), on. Err if WARP refused to connect,
+/// or its endpoint didn't go back.
+fn reroll(r: &dyn WarpRunner, wanted: &str, stop: &dyn Fn() -> bool) -> Result<bool, String> {
+    let _ = disconnect(r);
+    let _ = wait_until(r, false, 10, 500, stop);
+    let away = candidates()
+        .into_iter()
+        .find(|c| c != wanted)
+        .unwrap_or_default();
+    let _ = set_endpoint(r, &away);
+    let mut back = None;
+    for _ in 0..2 {
+        let _ = set_endpoint(r, wanted);
+        back = endpoint(r);
+        if back.as_deref() == Some(wanted) {
+            break;
+        }
+    }
+    if back.as_deref() != Some(wanted) {
+        return Err(format!(
+            "WARP's endpoint reads {back:?} after putting back {wanted}"
+        ));
+    }
+    connect(r)?;
+    Ok(wait_until(r, true, 60, 500, stop))
+}
+
+/// WARP is connected (in full-tunnel mode): unless its route is near (`NEAR_MS`) or
+/// `keep_route` takes it, reroll and look again, at most `ROUTE_TRIES` connects and
+/// `ROUTE_BUDGET` in all. `progress(i)` (2-based) before each reconnect.
+pub fn settle_route(
+    r: &dyn WarpRunner,
+    routes_file: &Path,
+    progress: &mut dyn FnMut(usize),
+    stop: &dyn Fn() -> bool,
+) -> Result<Option<Route>, String> {
+    if !(is_connected(&status(r)) && is_full_tunnel(r)) {
+        return Ok(None);
+    }
+    // Rerolling sets the endpoint, so only where it is already set (by the search).
+    let Some(endpoint) = endpoint(r) else {
+        return Ok(None);
+    };
+    let Some(mut now) = measure_route() else {
+        eprintln!("WARP route: Cloudflare's edge didn't answer through the tunnel; not measured");
+        return Ok(None);
+    };
+    if now.ms <= NEAR_MS {
+        eprintln!("WARP route: {} (near; keeping it)", route_text(&now));
+        return Ok(Some(now));
+    }
+    let mut seen = Seen::from_text(
+        &std::fs::read_to_string(routes_file).unwrap_or_default(),
+        crate::now(),
+    );
+    if !seen.cities.is_empty() {
+        let known: Vec<String> = seen
+            .cities
+            .iter()
+            .map(|(c, ms)| format!("{c} {ms} ms"))
+            .collect();
+        eprintln!("WARP route: remembered {}", known.join(", "));
+    }
+    let started = std::time::Instant::now();
+    let mut kept;
+    let mut i = 1;
+    loop {
+        let before = seen.best();
+        seen.add(&now);
+        kept = keep_route(i, &now, &seen, before);
+        let slower = !as_good(seen.speed(&now), seen.best().unwrap_or(now.ms));
+        eprintln!(
+            "WARP route: {} (connect {i} of {ROUTE_TRIES}){}",
+            route_text(&now),
+            if kept {
+                "; keeping it"
+            } else if slower {
+                "; slower than one seen, trying again"
+            } else {
+                "; trying another"
+            }
+        );
+        if kept || i == ROUTE_TRIES || stop() {
+            break;
+        }
+        if started.elapsed() > ROUTE_BUDGET {
+            eprintln!("WARP route: out of time after {i} connects");
+            break;
+        }
+        i += 1;
+        progress(i);
+        // It was connected a moment ago: a reconnect that doesn't come up gets a second go
+        // rather than leaving WARP off.
+        let mut up = false;
+        for _ in 0..2 {
+            up = reroll(r, &endpoint, stop)?;
+            if up || stop() {
+                break;
+            }
+            eprintln!(
+                "WARP route: reconnect {i} did not come up (last status: {}); once more",
+                status(r)
+            );
+        }
+        if stop() {
+            break;
+        }
+        if !up {
+            return Err(format!(
+                "WARP did not connect again (last status: {})",
+                status(r)
+            ));
+        }
+        match measure_route() {
+            Some(r) => now = r,
+            None => {
+                eprintln!("WARP route: not measured on connect {i}; keeping it");
+                return Ok(None);
+            }
+        }
+    }
+    if !kept {
+        eprintln!(
+            "WARP route: keeping {} without a faster one",
+            route_text(&now)
+        );
+        if forget_unreached(i, stop()) {
+            seen.drop_unreached();
+        }
+    }
+    if let Err(e) = std::fs::write(routes_file, seen.to_text(crate::now())) {
+        eprintln!(
+            "could not save the WARP routes in {}: {e}",
+            routes_file.display()
+        );
+    }
+    Ok(Some(now))
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::*;
+
+    #[test]
+    fn route_pieces() {
+        let trace = "fl=12f\nh=1.1.1.1\nip=104.28.1.2\nts=1.2\nvisit_scheme=http\ncolo=SIN\nsliver=none\nwarp=on\n";
+        assert_eq!(parse_colo(trace).as_deref(), Some("SIN"));
+        assert_eq!(parse_colo("HTTP/1.1 403 Forbidden\r\n\r\n"), None);
+        assert_eq!(parse_colo("colo=\n"), None);
+        let redirect = "HTTP/1.1 301 Moved Permanently\r\nServer: cloudflare\r\nLocation: https://1.1.1.1/cdn-cgi/trace\r\nCF-RAY: a644195988a3dc97-CCU\r\n\r\n<html>";
+        assert_eq!(parse_colo(redirect).as_deref(), Some("CCU"));
+        assert!(as_good(90, 140));
+        assert!(!as_good(140, 90));
+        assert!(as_good(100, 92) && as_good(110, 100) && !as_good(130, 100));
+        let route = |ms: u32, c: &str| Route {
+            ms,
+            colo: (!c.is_empty()).then(|| c.to_string()),
+        };
+        let run = |memory: &Seen, routes: &[Route]| -> Vec<bool> {
+            let mut seen = memory.clone();
+            routes
+                .iter()
+                .enumerate()
+                .map(|(k, r)| {
+                    let before = seen.best();
+                    seen.add(r);
+                    keep_route(k + 1, r, &seen, before)
+                })
+                .collect()
+        };
+        let none = Seen::default();
+        assert_eq!(
+            run(&none, &[route(133, "MRS"), route(85, "SIN")]),
+            [false, true]
+        );
+        assert_eq!(
+            run(
+                &none,
+                &[route(133, "MRS"), route(134, "MRS"), route(135, "MRS")]
+            ),
+            [false, false, true]
+        );
+        assert_eq!(
+            run(&none, &[route(177, "MRS"), route(135, "MRS")]),
+            [false, false]
+        );
+        assert_eq!(
+            run(
+                &none,
+                &[route(84, "SIN"), route(160, "MRS"), route(129, "SIN")]
+            ),
+            [false, false, true]
+        );
+        assert_eq!(
+            run(
+                &none,
+                &[
+                    route(88, "SIN"),
+                    route(132, "MRS"),
+                    route(140, "MRS"),
+                    route(135, "MRS")
+                ]
+            ),
+            [false, false, false, false]
+        );
+        let text = "1000\nSIN 84\nMRS 133\n";
+        let memory = Seen::from_text(text, 1000 + 3600);
+        assert_eq!(
+            memory.cities,
+            [("SIN".to_string(), 84), ("MRS".to_string(), 133)]
+        );
+        assert_eq!(run(&memory, &[route(97, "SIN")]), [true]);
+        assert_eq!(
+            run(
+                &memory,
+                &[route(140, "MRS"), route(150, "MRS"), route(90, "SIN")]
+            ),
+            [false, false, true]
+        );
+        assert_eq!(run(&memory, &[route(60, "BOM")]), [true]);
+        assert!(Seen::from_text(text, 1000 + ROUTE_MEMORY_S + 1)
+            .cities
+            .is_empty());
+        assert!(Seen::from_text(text, 999).cities.is_empty());
+        assert!(Seen::from_text("x\nSIN 84\n", 1000).cities.is_empty());
+        assert_eq!(
+            Seen::from_text("1000\nSIN 84\nbad line\nA-B 3\n", 1000).cities,
+            [("SIN".to_string(), 84)]
+        );
+        let mut s = memory.clone();
+        s.add(&route(81, "SIN"));
+        assert_eq!(
+            Seen::from_text(&s.to_text(5000), 5000).cities,
+            [("SIN".to_string(), 81), ("MRS".to_string(), 133)]
+        );
+        s.drop_unreached();
+        assert_eq!(s.cities, [("SIN".to_string(), 81)]);
+        assert!(forget_unreached(FORGET_AFTER, false) && forget_unreached(ROUTE_TRIES, false));
+        assert!(!forget_unreached(FORGET_AFTER - 1, false) && !forget_unreached(ROUTE_TRIES, true));
+        assert_eq!(
+            run(&none, &[route(140, ""), route(145, ""), route(138, "")]),
+            [false, false, true]
+        );
+        assert_eq!(run(&none, &[route(140, ""), route(100, "")]), [false, true]);
+        assert_eq!(
+            run(&none, &[route(90, ""), route(140, ""), route(150, "")]),
+            [false, false, false]
+        );
+    }
+}
+
 /// The upstream endpoint hunt. Saves the old override, forces WireGuard, tries the candidate
 /// list in order (18 s each), and restores the old override if nothing connects.
 pub fn search(
@@ -526,7 +975,7 @@ pub fn install_hint(id: &str) -> String {
     let deb = "curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor -o /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg\n\
 echo \"deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ $(. /etc/os-release && echo $VERSION_CODENAME) main\" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list\n\
 sudo apt update && sudo apt install cloudflare-warp";
-    let dnf = "sudo dnf install cloudflare-warp   # or add Cloudflare's repo first: https://pkg.cloudflareclient.com/";
+    let dnf = "sudo sh ~/.local/lib/splitwire/get-warp.sh   # adds Cloudflare's repo; on a new Fedora it pins the newest release Cloudflare builds WARP for\n# (or manually: sudo dnf install cloudflare-warp after adding https://pkg.cloudflareclient.com/)";
     let arch = "sudo pacman -S cloudflare-warp-bin   # AUR helper, or build https://aur.archlinux.org/packages/cloudflare-warp-bin";
     match id {
         "ubuntu" | "debian" | "linuxmint" | "pop" | "raspbian" => deb.to_string(),

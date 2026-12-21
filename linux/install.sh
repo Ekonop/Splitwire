@@ -45,6 +45,7 @@ say "installing into $PREFIX"
 install -d "$BIN" "$LIB" "$UNIT_DIR"
 install -m 0755 "$ROOT/linux/target/release/splitwire-cli" "$BIN/splitwire-cli"
 install -m 0755 "$ROOT/vendor/byedpi/ciadpi" "$LIB/ciadpi"
+install -m 0755 "$ROOT/linux/scripts/get-warp.sh" "$LIB/get-warp.sh"
 
 if [ "$WITH_TRAY" = 1 ]; then
   say "building the tray app (WebKitGTK)"
@@ -104,7 +105,7 @@ fi
 if ! command -v warp-cli >/dev/null; then
   case "$( . /etc/os-release 2>/dev/null; echo "${ID:-unknown}" )" in
     arch|manjaro) hint="yay -S cloudflare-warp-bin   # or pacman -S cloudflare-warp" ;;
-    fedora|rhel|centos) hint="sudo dnf install cloudflare-warp" ;;
+    fedora|rhel|centos) hint="sudo sh $LIB/get-warp.sh   # adds Cloudflare's repo; on a new Fedora it pins the newest release Cloudflare builds for" ;;
     *) hint="sudo apt install cloudflare-warp   # https://pkg.cloudflareclient.com/" ;;
   esac
   say "Cloudflare WARP is not installed (only needed for WARP mode):"

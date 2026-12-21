@@ -45,6 +45,8 @@ async function load() {
     $("health-seconds").value = s.health_seconds;
     setSwitch($("login"), !!D.autostart);
     $("login-state").textContent = D.autostart ? "On" : "Off";
+    setSwitch($("update-checks"), !!s.update_checks);
+    $("update-state").textContent = s.update_checks ? "On" : "Off";
     setSwitch($("desktop"), !!s.desktop_proxy);
     $("desktop-state").textContent = s.desktop_proxy ? "On" : "Off";
     $("desktop-caption").textContent = D.desktop_backend && D.desktop_backend !== "none"
@@ -132,6 +134,7 @@ $("login").addEventListener("click", async () => {
     status($("maint-status"), `Autostart not changed: ${e}`, true);
   }
 });
+$("update-checks").addEventListener("click", () => toggleKey("update-checks", "update_checks"));
 $("desktop").addEventListener("click", () => toggleKey("desktop", "desktop_proxy"));
 $("exclude-lan").addEventListener("click", () => toggleKey("exclude-lan", "exclude_lan"));
 $("find-endpoint").addEventListener("click", () => toggleKey("find-endpoint", "find_endpoint"));

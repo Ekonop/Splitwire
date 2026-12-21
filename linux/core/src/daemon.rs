@@ -21,7 +21,7 @@ use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -89,6 +89,11 @@ pub fn run(paths: LinuxPaths, engine: Arc<Engine>) -> Result<(), String> {
     }
     std::fs::write(paths.pidfile(), std::process::id().to_string()).map_err(|e| e.to_string())?;
 
+    // Ask GitHub once at startup (unless it was checked in the last day) and then every ten
+    // minutes; the hourly retry after a failed try is inside check_for_update.
+    engine.check_for_update(false);
+    let mut last_update_poll = Instant::now();
+
     while !STOP.load(Ordering::SeqCst) {
         match listener.accept() {
             Ok((stream, _)) => {
@@ -102,6 +107,10 @@ pub fn run(paths: LinuxPaths, engine: Arc<Engine>) -> Result<(), String> {
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(100));
+                if last_update_poll.elapsed() >= Duration::from_secs(600) {
+                    last_update_poll = Instant::now();
+                    engine.check_for_update(false);
+                }
             }
             Err(e) => return Err(format!("accept: {e}")),
         }
@@ -181,6 +190,11 @@ fn dispatch(req: &Request, engine: &Engine) -> Result<Value, Error> {
         "probe" => Ok(engine.probe(req.limit.unwrap_or(16), 1500)),
         "register" => engine.register(),
         "dismiss" => Ok(engine.dismiss()),
+        "dismiss_update" => engine.dismiss_update(),
+        "check_update" => {
+            engine.check_for_update(true);
+            Ok(json!({ "started": true }))
+        }
         "reset_settings" => engine.reset_settings(),
         "cleanup" => engine.cleanup(),
         "logs" => Ok(engine.logs(req.tail.unwrap_or(200) as usize)),

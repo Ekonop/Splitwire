@@ -46,7 +46,8 @@ Linux-only panel:
   problem details and a **Try again** action. Test sites are shown as rows with
   open / blocked verdicts (over SNI reset or IP timeout) and that check never leaks outside
   the tunnel.
-- **Settings**: General (launch at login, desktop proxy, bypass proxy mode PAC/SOCKS,
+- **Update banner**: shows a newer GitHub release, the reinstall command with a copy button, and a dismiss button.
+- **Settings**: General (launch at login, check for updates, desktop proxy, bypass proxy mode PAC/SOCKS,
   gateway listener bind, SOCKS and PAC ports, bypass scope), Test Sites, Sites, WARP and
   hotspot options (exclude LAN from split tunnel, endpoint search, prefer WireGuard,
   health interval), Advanced flags and override endpoint, and Diagnostics/reset (open
@@ -108,7 +109,7 @@ The backend drives Cloudflare's official `cloudflare-warp` package (`warp-svc` +
 | Distro | Package |
 | --- | --- |
 | Debian / Ubuntu | `cloudflare-warp` from `https://pkg.cloudflareclient.com/` |
-| Fedora / RHEL | `cloudflare-warp` from Cloudflare's RPM repo |
+| Fedora / RHEL | `cloudflare-warp` from Cloudflare's RPM repo — `sudo sh ~/.local/lib/splitwire/get-warp.sh` adds the repo and pins the newest Fedora release Cloudflare builds for |
 | Arch | `cloudflare-warp-bin` |
 
 Registration is reused when present. When the registration API is blocked the engine
@@ -125,6 +126,19 @@ first and reports `masque_fallback` when the account can only use MASQUE.
 Before connecting, the hotspot LAN is added to WARP's split tunnel
 (`warp-cli tunnel ip add-range 10.42.0.0/24`) and removed on stop. This keeps the
 gateway and its UI reachable while client traffic follows the tunnel.
+
+After the tunnel is up the engine measures the route through `cloudflare.com/cdn-cgi/trace`
+and, if it is far from the nearest colo, reconnects to a few other endpoints and keeps the
+fastest route (`warp_route` in the status JSON). The last good route is remembered for a day
+in `warp_routes.txt`. This is the same route-settling pass as upstream v0.5.
+
+## Update check
+
+The daemon asks GitHub once a day (with an hourly retry after a failed try) whether a newer
+release exists. It only reads the `/releases/latest` redirect, sends nothing about the
+machine, and never downloads or runs anything. When a newer version exists the panel shows
+a banner with the reinstall command and a "What's new" link; the banner can be dismissed
+until the next release. "Check for updates" in Settings turns this off or on.
 
 ## SNI bypass backend
 

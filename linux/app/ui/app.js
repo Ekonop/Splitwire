@@ -424,8 +424,78 @@ function fitWindow() {
   });
 }
 
+function commandBlock(cmd) {
+  const box = document.createElement("div");
+  box.className = "cmd";
+  const code = document.createElement("code");
+  code.textContent = cmd;
+  const copy = document.createElement("button");
+  copy.type = "button";
+  copy.className = "link copy";
+  copy.textContent = "Copy";
+  copy.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const done = () => { copy.textContent = "Copied"; setTimeout(() => { copy.textContent = "Copy"; }, 1500); };
+    const fallback = () => {
+      const r = document.createRange();
+      r.selectNodeContents(code);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(r);
+      if (document.execCommand("copy")) done();
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(cmd).then(done, fallback);
+    else fallback();
+  });
+  box.append(code, copy);
+  return box;
+}
+
+/** "Splitwire 0.5.0 is out": how to update, what's new, and a close button that hides it until the next release. */
+function renderUpdate(s) {
+  const box = $("update");
+  const u = s.update;
+  const key = u ? JSON.stringify(u) : "";
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  box.hidden = !u;
+  box.replaceChildren();
+  if (!u) return;
+  const head = document.createElement("div");
+  head.className = "update-head";
+  const badge = document.createElement("span");
+  badge.className = "update-badge";
+  badge.innerHTML = ICON.download;
+  const close = document.createElement("button");
+  close.className = "icon-btn update-close";
+  close.dataset.action = "dismiss-update";
+  close.title = "Hide until the next version";
+  close.setAttribute("aria-label", close.title);
+  close.innerHTML = ICON.close;
+  const title = document.createElement("div");
+  title.className = "update-title";
+  title.textContent = `Splitwire ${u.version} is out`;
+  head.append(badge, title, close);
+  box.append(head);
+  const text = document.createElement("p");
+  text.className = "update-text";
+  text.textContent = "To update, run the install command again in a terminal:";
+  box.append(text, commandBlock(u.command));
+  const row = document.createElement("div");
+  row.className = "update-actions";
+  const link = document.createElement("button");
+  link.className = "link";
+  link.dataset.action = "open-release";
+  link.title = "Opens the release on GitHub";
+  link.textContent = "What's new";
+  link.insertAdjacentHTML("beforeend", ICON.arrowUpRight);
+  row.append(link);
+  box.append(row);
+}
+
 function render(s) {
   S = s;
+  renderUpdate(s);
   renderHero(s);
   renderBypass(s);
   renderSites(s);
@@ -478,6 +548,8 @@ document.addEventListener("click", (e) => {
   else if (name === "recheck") refresh();
   else if (name === "settings") invoke("open_settings").catch(console.error);
   else if (name === "diagnostics") invoke("open_logs").catch(console.error);
+  else if (name === "dismiss-update") act(() => invoke("dismiss_update"));
+  else if (name === "open-release" && S && S.update) invoke("open_url", { url: S.update.url }).catch(console.error);
   else if (name === "open-pac" && S && S.state.pac_url) invoke("open_url", { url: S.state.pac_url }).catch(console.error);
   else if (name === "copy-socks" && S) navigator.clipboard.writeText(S.state.socks_proxy || "");
 });

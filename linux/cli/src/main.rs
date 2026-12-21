@@ -32,6 +32,8 @@ USAGE:
   splitwire-cli logs [--tail N] [--json]
   splitwire-cli diagnostics [--export] [--json]
   splitwire-cli dismiss          # clear the last problem notice
+  splitwire-cli check-update     # ask GitHub for the newest release now
+  splitwire-cli dismiss-update   # hide the update notice until a newer release
   splitwire-cli reset-settings   # restore defaults while stopped
   splitwire-cli cleanup          # force-restore proxy/routes/processes
   splitwire-cli shutdown         # stop everything and stop the daemon
@@ -39,7 +41,8 @@ USAGE:
   splitwire-cli watch            # stream events as JSON lines
 
 KEYS: flags, sites, routed, only_routed, socks_port, pac_port, lan_bind, desktop_proxy,
-      proxy_mode, exclude_lan, find_endpoint, prefer_wireguard, health_seconds
+      proxy_mode, exclude_lan, find_endpoint, prefer_wireguard, health_seconds,
+      update_checks
 
 EXIT: 0 ok, 1 runtime failure (including no tunnel / no daemon), 2 usage.
 ";
@@ -165,8 +168,8 @@ fn run(argv: &[String]) -> Result<(), Exit> {
                         |_| println!("no events"),
                     )
                 }
-                "start" | "stop" | "register" | "dismiss" | "reset-settings" | "cleanup"
-                | "shutdown" => {
+                "start" | "stop" | "register" | "dismiss" | "dismiss-update" | "check-update"
+                | "reset-settings" | "cleanup" | "shutdown" => {
                     ensure_daemon(&paths)?;
                     via_daemon(&paths, argv, json_out)
                 }
@@ -229,6 +232,8 @@ fn via_daemon(paths: &LinuxPaths, argv: &[String], json_out: bool) -> Result<(),
         "register" => json!({"cmd":"register"}),
         "events" => json!({"cmd":"events"}),
         "dismiss" => json!({"cmd":"dismiss"}),
+        "dismiss-update" => json!({"cmd":"dismiss_update"}),
+        "check-update" => json!({"cmd":"check_update"}),
         "reset-settings" => json!({"cmd":"reset_settings"}),
         "cleanup" => json!({"cmd":"cleanup"}),
         "shutdown" => json!({"cmd":"shutdown"}),

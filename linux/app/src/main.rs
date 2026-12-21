@@ -257,6 +257,18 @@ async fn settings(state: State<'_, Arc<AppState>>) -> Result<Value, String> {
 }
 
 #[tauri::command]
+async fn dismiss_update(state: State<'_, Arc<AppState>>) -> Result<Value, String> {
+    ensure_daemon(&state.paths)?;
+    call(&state.paths, json!({ "cmd": "dismiss_update" }))
+}
+
+#[tauri::command]
+async fn check_update(state: State<'_, Arc<AppState>>) -> Result<Value, String> {
+    ensure_daemon(&state.paths)?;
+    call(&state.paths, json!({ "cmd": "check_update" }))
+}
+
+#[tauri::command]
 async fn logs(state: State<'_, Arc<AppState>>, tail: Option<u32>) -> CmdResult {
     ensure_daemon(&state.paths)?;
     call(
@@ -776,7 +788,9 @@ fn main() {
             quit,
             logs,
             diagnostics,
-            export_diagnostics
+            export_diagnostics,
+            dismiss_update,
+            check_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running Splitwire");

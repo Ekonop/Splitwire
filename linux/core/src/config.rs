@@ -118,6 +118,14 @@ pub struct Settings {
     /// can explain when the installed client fell back to MASQUE.
     pub prefer_wireguard: bool,
     pub health_seconds: u64,
+    /// Ask GitHub once a day whether a newer Splitwire exists.
+    pub update_checks: bool,
+    /// Last time GitHub answered (Unix seconds; 0 = never).
+    pub update_checked_at: u64,
+    /// Last time a check was tried, whether or not it reached GitHub.
+    pub update_tried_at: u64,
+    pub latest_version: Option<String>,
+    pub dismissed_version: Option<String>,
 }
 
 impl Default for Settings {
@@ -137,6 +145,11 @@ impl Default for Settings {
             find_endpoint: true,
             prefer_wireguard: true,
             health_seconds: HEALTH_SECONDS,
+            update_checks: true,
+            update_checked_at: 0,
+            update_tried_at: 0,
+            latest_version: None,
+            dismissed_version: None,
         }
     }
 }

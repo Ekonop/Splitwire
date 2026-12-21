@@ -10,6 +10,7 @@ pub mod pac;
 pub mod paths;
 pub mod platform;
 pub mod state;
+pub mod update;
 pub mod warp;
 
 pub use engine::{codes, Engine, Error};

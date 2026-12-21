@@ -13,6 +13,7 @@ use crate::health::{self, HealthReport};
 use crate::paths::LinuxPaths;
 use crate::platform::{Autostart, DesktopProxy, PlatformProxy, ProxyApply, XdgAutostart};
 use crate::state::{ApiError, EventBus, Phase, RuntimeState, WarpProgress};
+use crate::update;
 use crate::warp::{self, KeyStep, SearchEnd, WarpCli};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -86,7 +87,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 pub struct Engine {
     pub paths: LinuxPaths,
-    settings: Mutex<Settings>,
+    settings: Arc<Mutex<Settings>>,
     state: Arc<Mutex<RuntimeState>>,
     bus: Arc<EventBus>,
     pac: Mutex<Option<Arc<splitwire_shared::pac::PacServer>>>,
@@ -100,6 +101,8 @@ pub struct Engine {
     lifecycle: Mutex<()>,
     /// Set by stop (and daemon shutdown) to abort a running endpoint hunt before teardown.
     cancel: Arc<AtomicBool>,
+    /// One update check at a time; the request runs on its own thread.
+    update_running: Arc<AtomicBool>,
 }
 
 fn map_io(e: impl std::fmt::Display) -> Error {
@@ -148,7 +151,7 @@ impl Engine {
 
         let engine = Engine {
             paths,
-            settings: Mutex::new(settings),
+            settings: Arc::new(Mutex::new(settings)),
             state,
             bus,
             pac: Mutex::new(None),
@@ -159,6 +162,7 @@ impl Engine {
             health_thread: Mutex::new(None),
             lifecycle: Mutex::new(()),
             cancel: Arc::new(AtomicBool::new(false)),
+            update_running: Arc::new(AtomicBool::new(false)),
         };
         if recovered {
             engine.publish(
@@ -301,8 +305,69 @@ impl Engine {
                 "state": self.paths.state_file().display().to_string(),
             },
             "version": env!("CARGO_PKG_VERSION"),
+            "update_checks": settings.update_checks,
+            "update": update::update_to_show(&settings),
             "pid": std::process::id(),
         })
+    }
+
+    /// Asks GitHub whether a newer release exists, on a background thread. With `force` false
+    /// the daily cadence and the hourly retry after a failed try are respected.
+    pub fn check_for_update(&self, force: bool) {
+        let settings = self.settings();
+        if !settings.update_checks {
+            return;
+        }
+        let now = crate::now();
+        if !force
+            && (update::recent(now, settings.update_checked_at, update::EVERY_S)
+                || update::recent(now, settings.update_tried_at, update::RETRY_S))
+        {
+            return;
+        }
+        if self.update_running.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let settings = self.settings.clone();
+        let paths = self.paths.clone();
+        let bus = self.bus.clone();
+        let state = self.state.clone();
+        let running = self.update_running.clone();
+        std::thread::spawn(move || {
+            {
+                let mut s = settings.lock().unwrap_or_else(|e| e.into_inner());
+                s.update_tried_at = crate::now();
+                let _ = config::save_to(&paths.settings_file(), &*s);
+            }
+            let latest = update::fetch_latest();
+            let message = {
+                let mut s = settings.lock().unwrap_or_else(|e| e.into_inner());
+                s.update_tried_at = crate::now();
+                if let Some(v) = &latest {
+                    s.update_checked_at = crate::now();
+                    s.latest_version = Some(v.clone());
+                }
+                let _ = config::save_to(&paths.settings_file(), &*s);
+                match latest {
+                    Some(v) => format!("newest release is {v}"),
+                    None => "could not reach GitHub".to_string(),
+                }
+            };
+            running.store(false, Ordering::SeqCst);
+            let st = state.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            bus.publish("update", message, st);
+        });
+    }
+
+    /// Hides the update banner for the version currently known.
+    pub fn dismiss_update(&self) -> Result<Value> {
+        let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+        s.dismissed_version = s.latest_version.clone();
+        let snapshot = s.clone();
+        let _ = self.save_settings(&s);
+        drop(s);
+        self.publish("settings", "dismissed update");
+        Ok(json!({ "settings": snapshot }))
     }
 
     pub fn start(&self, mode: &str) -> Result<Value> {
@@ -598,7 +663,7 @@ impl Engine {
             ));
         }
         self.mutate_state(|s| {
-            s.endpoint = ep;
+            s.endpoint = ep.clone();
             s.warp_status = warp::status(&cli);
             s.warp_full_tunnel = true;
             s.warp_protocol = warp::protocol(&cli);
@@ -608,6 +673,57 @@ impl Engine {
             s.http_proxy = None;
             s.https_proxy = None;
             s.desktop_backend = self.proxy.backend().to_string();
+        });
+
+        // Upstream's faster-route step: after connecting through an endpoint override, time the
+        // tunnel and reconnect (endpoint away and back) while the route is slower than one seen.
+        let routes_file = self.paths.state.join("warp_routes.txt");
+        let stop = || self.cancel.load(Ordering::SeqCst);
+        let started = crate::now();
+        let route = warp::settle_route(
+            &cli,
+            &routes_file,
+            &mut |i| {
+                let msg = format!(
+                    "Checking for a faster route: {i} of {}",
+                    warp::ROUTE_TRIES
+                );
+                let st = self.mutate_state(|s| {
+                    if let Some(p) = s.warp_progress.as_mut() {
+                        p.phase = "route".into();
+                        p.message = msg.clone();
+                        p.estimate_s = 0;
+                    } else {
+                        s.warp_progress = Some(WarpProgress {
+                            phase: "route".into(),
+                            message: msg.clone(),
+                            endpoint: ep.clone().unwrap_or_default(),
+                            started_at: Some(started),
+                            ..WarpProgress::default()
+                        });
+                    }
+                });
+                self.bus.publish("warp_progress", msg, st);
+            },
+            &stop,
+        )
+        .map_err(|e| {
+            Error::with_hint(
+                codes::WARP_REFUSED,
+                e,
+                "WARP reconnected to find a faster route and did not come back. Turn WARP on again.",
+            )
+        })?;
+        self.mutate_state(|s| {
+            s.warp_route = route;
+            if let Some(p) = s.warp_progress.as_mut() {
+                p.phase = "connected".into();
+                p.message = format!(
+                    "Connected through {}",
+                    ep.clone().unwrap_or_else(|| "WARP".into())
+                );
+                p.estimate_s = 0;
+            }
         });
         Ok(())
     }
@@ -793,6 +909,7 @@ impl Engine {
                 s.warp_phase = Phase::Off;
                 s.warp_error = None;
                 s.warp_progress = None;
+                s.warp_route = None;
                 s.warp_full_tunnel = false;
             }
             s.recompute_overall();
@@ -1068,6 +1185,7 @@ impl Engine {
             "find_endpoint" => s.find_endpoint = as_bool(&value, key)?,
             "prefer_wireguard" => s.prefer_wireguard = as_bool(&value, key)?,
             "health_seconds" => s.health_seconds = as_u64(&value, key)?.max(10),
+            "update_checks" => s.update_checks = as_bool(&value, key)?,
             other => {
                 return Err(Error::new(
                     codes::INVALID_SETTING,
@@ -1105,6 +1223,9 @@ impl Engine {
             }
         }
         self.publish("settings", format!("updated {key}"));
+        if key == "update_checks" && snapshot.update_checks {
+            self.check_for_update(true);
+        }
         Ok(json!({ "settings": snapshot }))
     }
 

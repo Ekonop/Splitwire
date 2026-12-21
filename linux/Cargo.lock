@@ -2876,7 +2876,7 @@ dependencies = [
 
 [[package]]
 name = "splitwire-cli"
-version = "0.3.0"
+version = "0.5.0"
 dependencies = [
  "libc",
  "serde_json",
@@ -2885,7 +2885,7 @@ dependencies = [
 
 [[package]]
 name = "splitwire-linux-app"
-version = "0.3.0"
+version = "0.5.0"
 dependencies = [
  "libc",
  "serde_json",
@@ -2896,7 +2896,7 @@ dependencies = [
 
 [[package]]
 name = "splitwire-linux-core"
-version = "0.3.0"
+version = "0.5.0"
 dependencies = [
  "libc",
  "serde",
