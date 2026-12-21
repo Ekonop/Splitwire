@@ -29,10 +29,10 @@ jobs:
         run: cargo fmt --all -- --check
         working-directory: linux
       - name: clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --all-targets -- -D warnings
         working-directory: linux
       - name: test
-        run: cargo test --workspace
+        run: cargo test
         working-directory: linux
       - name: shared crate tests
         run: cargo test
@@ -57,6 +57,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
             libgtk-3-dev pkg-config build-essential
+      - name: clippy splitwire-tray
+        run: cargo clippy -p splitwire-linux-app --all-targets -- -D warnings
+        working-directory: linux
       - name: build splitwire-tray
         run: cargo build --release -p splitwire-linux-app
         working-directory: linux
