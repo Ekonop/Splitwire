@@ -6,3 +6,4 @@ build/
 # Rust / Linux port
 linux/target/
 windows/target/
+shared/target/
